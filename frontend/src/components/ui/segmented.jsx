@@ -19,7 +19,7 @@ function Segmented({ value, onChange, options, label, className }) {
             aria-checked={active}
             onClick={() => onChange(option.value)}
             className={cn(
-              "h-9 min-w-0 truncate rounded-sm px-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:text-sm",
+              "h-9 min-w-0 whitespace-nowrap rounded-sm px-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:text-sm",
               active
                 ? option.activeClassName || "bg-card text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground",

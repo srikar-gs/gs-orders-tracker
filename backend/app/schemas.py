@@ -58,6 +58,11 @@ class OrderCreate(BaseModel):
     def normalize_customer(cls, v: str) -> str:
         return to_title_case(v)
 
+    @field_validator("product_name")
+    @classmethod
+    def normalize_product(cls, v: str) -> str:
+        return to_title_case(v)
+
 
 class OrderUpdate(BaseModel):
     """Every field optional: send only what changed. eta=null clears the ETA."""
@@ -77,6 +82,11 @@ class OrderUpdate(BaseModel):
     @field_validator("customer_name")
     @classmethod
     def normalize_customer(cls, v: str | None) -> str | None:
+        return to_title_case(v) if v is not None else None
+
+    @field_validator("product_name")
+    @classmethod
+    def normalize_product(cls, v: str | None) -> str | None:
         return to_title_case(v) if v is not None else None
 
 
@@ -99,6 +109,15 @@ class OrderOut(BaseModel):
     created_by: str
     created_at: datetime
     updated_at: datetime
+
+
+class OrdersPage(BaseModel):
+    """One page of orders, without changing the existing /orders response."""
+
+    items: list[OrderOut]
+    total: int
+    page: int
+    page_size: int
 
 
 class Stats(BaseModel):

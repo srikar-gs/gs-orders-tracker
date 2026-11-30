@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { Pencil, Plus, Trash2, User } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import ConfirmDialog from "@/components/ConfirmDialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { api, saveSession } from "@/lib/api"
@@ -14,10 +15,9 @@ const AVATAR_COLORS = [
   "bg-rose-100 text-rose-800",
 ]
 
-function colorFor(name) {
-  let hash = 0
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0
-  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length]
+function colorFor(id) {
+  // A profile keeps this colour after it is renamed, and new profiles rotate through the palette.
+  return AVATAR_COLORS[(id - 1) % AVATAR_COLORS.length]
 }
 
 export default function LoginPage({ onLogin }) {
@@ -26,6 +26,7 @@ export default function LoginPage({ onLogin }) {
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState("")
   const [editing, setEditing] = useState(null) // { id, name }
+  const [profileToDelete, setProfileToDelete] = useState(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState("")
 
@@ -88,9 +89,10 @@ export default function LoginPage({ onLogin }) {
     }
   }
 
-  async function removeProfile(profile) {
-    if (!window.confirm(`Delete profile "${profile.name}"?`)) return
-    setBusy(profile.name)
+  async function removeProfile() {
+    if (!profileToDelete) return
+    const profile = profileToDelete
+    setBusy("__delete__")
     setError("")
     try {
       await api.deleteProfile(profile.id)
@@ -100,6 +102,7 @@ export default function LoginPage({ onLogin }) {
         return next
       })
       if (editing?.id === profile.id) setEditing(null)
+      setProfileToDelete(null)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -143,7 +146,7 @@ export default function LoginPage({ onLogin }) {
                       aria-label={`Delete ${p.name}`}
                       onClick={(e) => {
                         e.stopPropagation()
-                        removeProfile(p)
+                        setProfileToDelete(p)
                       }}
                       className="rounded p-1 text-muted-foreground hover:bg-background hover:text-destructive"
                     >
@@ -157,7 +160,7 @@ export default function LoginPage({ onLogin }) {
                     onClick={() => pickProfile(p.name)}
                     className="flex w-full flex-col items-center gap-2 focus-visible:outline-none disabled:opacity-50"
                   >
-                    <span className={`grid size-12 place-items-center rounded-full text-lg font-semibold ${colorFor(p.name)}`}>
+                    <span className={`grid size-12 place-items-center rounded-full text-lg font-semibold ${colorFor(p.id)}`}>
                       {p.name.slice(0, 1).toUpperCase() || <User className="size-5" />}
                     </span>
                     <span className="w-full truncate text-sm font-medium">
@@ -243,6 +246,15 @@ export default function LoginPage({ onLogin }) {
           )}
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={profileToDelete !== null}
+        onOpenChange={(open) => !open && setProfileToDelete(null)}
+        title="Delete profile?"
+        description={profileToDelete ? `Remove ${profileToDelete.name}'s profile? Their past orders will stay in the tracker.` : ""}
+        busy={busy === "__delete__"}
+        onConfirm={removeProfile}
+      />
     </main>
   )
 }

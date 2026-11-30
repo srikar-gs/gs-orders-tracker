@@ -54,5 +54,11 @@
   }
   body {
     @apply bg-background text-foreground font-sans antialiased;
+    min-height: 100vh;
+    background-image:
+      linear-gradient(132deg, transparent 0 59%, oklch(0.91 0.012 250 / 0.45) 59% 60%, transparent 60%),
+      linear-gradient(45deg, transparent 0 72%, oklch(0.94 0.012 250 / 0.6) 72% 73%, transparent 73%),
+      linear-gradient(135deg, oklch(0.985 0.006 250) 0%, oklch(0.97 0.01 250) 100%);
+    background-attachment: fixed;
   }
 }

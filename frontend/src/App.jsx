@@ -5,6 +5,7 @@ import OrderForm from "@/components/OrderForm"
 import OrdersTable from "@/components/OrdersTable"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import ConfirmDialog from "@/components/ConfirmDialog"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { api, clearSession, getToken, getUsername } from "@/lib/api"
@@ -17,7 +18,7 @@ const FILTERS = [
   { id: "all", label: "All" },
 ]
 const REFRESH_MS = 20_000 // everyone's screen picks up new orders within ~20 seconds
-const LIST_LIMIT = 300 // keep in sync with the API default
+const PAGE_SIZE = 10
 
 function useDebounced(value, ms = 300) {
   const [debounced, setDebounced] = useState(value)
@@ -32,21 +33,25 @@ function Dashboard({ user, onLogout }) {
   const [filter, setFilter] = useState("pending")
   const [search, setSearch] = useState("")
   const q = useDebounced(search.trim())
+  const [page, setPage] = useState(1)
   const [orders, setOrders] = useState([])
+  const [pageInfo, setPageInfo] = useState(null)
   const [stats, setStats] = useState(null)
   const [customers, setCustomers] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [editing, setEditing] = useState(null)
+  const [orderToDelete, setOrderToDelete] = useState(null)
   const [exporting, setExporting] = useState(false)
   const latest = useRef(0)
 
   const load = useCallback(async () => {
     const id = ++latest.current // ignore answers that arrive after a newer request
     try {
-      const [list, counts] = await Promise.all([api.orders({ status: filter, q }), api.stats()])
+      const [result, counts] = await Promise.all([api.ordersPage({ status: filter, q, page, pageSize: PAGE_SIZE }), api.stats()])
       if (id !== latest.current) return
-      setOrders(list)
+      setOrders(result.items)
+      setPageInfo(result)
       setStats(counts)
       setError("")
     } catch (err) {
@@ -54,7 +59,16 @@ function Dashboard({ user, onLogout }) {
     } finally {
       if (id === latest.current) setLoading(false)
     }
+  }, [filter, page, q])
+
+  useEffect(() => {
+    setPage(1)
   }, [filter, q])
+
+  useEffect(() => {
+    const lastPage = Math.max(1, Math.ceil((pageInfo?.total || 0) / PAGE_SIZE))
+    if (page > lastPage) setPage(lastPage)
+  }, [page, pageInfo])
 
   useEffect(() => {
     load()
@@ -95,10 +109,11 @@ function Dashboard({ user, onLogout }) {
     }
   }
 
-  async function removeOrder(order) {
-    if (!window.confirm(`Delete the order for ${order.customer_name}? This can't be undone.`)) return
+  async function removeOrder() {
+    if (!orderToDelete) return
     try {
-      await api.deleteOrder(order.id)
+      await api.deleteOrder(orderToDelete.id)
+      setOrderToDelete(null)
       await load()
     } catch (err) {
       setError(err.message)
@@ -161,7 +176,10 @@ function Dashboard({ user, onLogout }) {
                   size="sm"
                   variant={filter === f.id ? "default" : "ghost"}
                   aria-pressed={filter === f.id}
-                  onClick={() => setFilter(f.id)}
+                  onClick={() => {
+                    setFilter(f.id)
+                    setPage(1)
+                  }}
                 >
                   {f.label}
                   {f.count && stats && <span className="tabular-nums opacity-70">{f.count(stats)}</span>}
@@ -194,13 +212,31 @@ function Dashboard({ user, onLogout }) {
             loading={loading}
             onToggle={toggleFinished}
             onEdit={setEditing}
-            onDelete={removeOrder}
+            onDelete={setOrderToDelete}
           />
 
-          {orders.length >= LIST_LIMIT && (
-            <p className="border-t px-4 py-3 text-center text-xs text-muted-foreground">
-              Showing the first {LIST_LIMIT} orders. Use search to find older ones.
-            </p>
+          {pageInfo && pageInfo.total > PAGE_SIZE && (
+            <nav aria-label="Order pages" className="flex flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-muted-foreground">
+                Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, pageInfo.total)} of {pageInfo.total} orders
+              </p>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" disabled={page === 1} onClick={() => setPage((value) => value - 1)}>
+                  Previous
+                </Button>
+                <span className="min-w-16 text-center text-sm text-muted-foreground">
+                  Page {page} of {Math.ceil(pageInfo.total / PAGE_SIZE)}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={page >= Math.ceil(pageInfo.total / PAGE_SIZE)}
+                  onClick={() => setPage((value) => value + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </nav>
           )}
         </section>
       </main>
@@ -216,6 +252,14 @@ function Dashboard({ user, onLogout }) {
           )}
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={orderToDelete !== null}
+        onOpenChange={(open) => !open && setOrderToDelete(null)}
+        title="Delete order?"
+        description={orderToDelete ? `Delete the order for ${orderToDelete.customer_name}? This cannot be undone.` : ""}
+        onConfirm={removeOrder}
+      />
     </div>
   )
 }

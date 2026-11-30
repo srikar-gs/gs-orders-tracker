@@ -230,7 +230,7 @@ export default function OrderForm({ initial, customers = [], onSubmit, submitLab
     const payload = {
       order_date: values.order_date,
       customer_name: customer,
-      product_name: values.product_name.trim(),
+      product_name: toTitleCase(values.product_name),
       product_size: values.product_size.trim(),
       price,
       uv: values.uv,
@@ -279,7 +279,13 @@ export default function OrderForm({ initial, customers = [], onSubmit, submitLab
 
       <div className="grid grid-cols-2 gap-3">
         <Field label="Product name" htmlFor={id("product")}>
-          <Input id={id("product")} value={values.product_name} onChange={set("product_name")} placeholder="e.g. Visiting cards" />
+          <Input
+            id={id("product")}
+            value={values.product_name}
+            onChange={set("product_name")}
+            onBlur={() => setValues((v) => ({ ...v, product_name: toTitleCase(v.product_name) }))}
+            placeholder="e.g. Visiting cards"
+          />
         </Field>
         <Field label="Product size" htmlFor={id("size")}>
           <Input id={id("size")} value={values.product_size} onChange={set("product_size")} placeholder="e.g. 24 x 36 in" />
@@ -300,7 +306,7 @@ export default function OrderForm({ initial, customers = [], onSubmit, submitLab
           <Segmented label="UV" value={values.uv} onChange={set("uv")} options={UV_OPTIONS} />
         </Field>
         <Field label="Type">
-          <Segmented label="Order type" value={values.order_type} onChange={set("order_type")} options={TYPE_OPTIONS} />
+          <Segmented label="Order type" value={values.order_type} onChange={set("order_type")} options={TYPE_OPTIONS} className="text-[11px]" />
         </Field>
       </div>
 
@@ -310,9 +316,25 @@ export default function OrderForm({ initial, customers = [], onSubmit, submitLab
         </Field>
       )}
 
-      <Field label="Details" htmlFor={id("details")}>
-        <Textarea id={id("details")} rows={2} value={values.details} onChange={set("details")} />
-      </Field>
+      {values.order_type === "adjustment" ? (
+        <div className="grid gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3">
+          <div>
+            <Label htmlFor={id("details")}>Adjustment details</Label>
+            <p className="mt-1 text-xs text-amber-900/75">Describe what changed, such as a correction, replacement, or extra work.</p>
+          </div>
+          <Textarea
+            id={id("details")}
+            rows={3}
+            value={values.details}
+            onChange={set("details")}
+            placeholder="e.g. Replace 20 cards with the corrected phone number"
+          />
+        </div>
+      ) : (
+        <Field label="Order notes" htmlFor={id("details")}>
+          <Textarea id={id("details")} rows={2} value={values.details} onChange={set("details")} placeholder="Optional notes" />
+        </Field>
+      )}
 
       {error && (
         <p role="alert" className="text-sm text-destructive">

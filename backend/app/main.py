@@ -13,7 +13,7 @@ from .config import settings, today_local
 from .db import Base, SessionLocal, engine, get_db
 from .exporter import build_workbook
 from .models import Order, Profile
-from .schemas import LoginIn, LoginOut, OrderCreate, OrderOut, OrderUpdate, ProfileIn, ProfileOut, Stats, to_title_case
+from .schemas import LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, to_title_case
 from .security import make_token, read_token
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -141,6 +141,22 @@ def list_orders(
     limit: Annotated[int, Query(ge=1, le=1000)] = 300,
 ):
     return db.scalars(build_query(status_filter, q).limit(limit)).all()
+
+
+@api.get("/orders/page", response_model=OrdersPage)
+def list_orders_page(
+    _: User,
+    db: Db,
+    status_filter: Annotated[StatusFilter, Query(alias="status")] = "pending",
+    q: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+):
+    """Paginated order list for the dashboard; /orders remains available for integrations."""
+    statement = build_query(status_filter, q)
+    total = db.scalar(select(func.count()).select_from(statement.order_by(None).subquery())) or 0
+    items = db.scalars(statement.offset((page - 1) * page_size).limit(page_size)).all()
+    return OrdersPage(items=items, total=total, page=page, page_size=page_size)
 
 
 @api.get("/orders/export")

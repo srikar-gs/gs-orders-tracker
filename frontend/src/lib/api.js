@@ -84,6 +84,8 @@ export const api = {
   deleteProfile: (id) => request(`/profiles/${id}`, { method: "DELETE" }),
   login: (username) => request("/login", { method: "POST", body: { username } }),
   orders: ({ status, q }) => request(`/orders?${new URLSearchParams({ status, q: q || "" })}`),
+  ordersPage: ({ status, q, page, pageSize }) =>
+    request(`/orders/page?${new URLSearchParams({ status, q: q || "", page, page_size: pageSize })}`),
   stats: () => request("/stats"),
   customers: () => request("/customers"),
   createOrder: (order) => request("/orders", { method: "POST", body: order }),
