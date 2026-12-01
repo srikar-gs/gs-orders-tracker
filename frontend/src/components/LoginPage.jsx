@@ -112,10 +112,10 @@ export default function LoginPage({ onLogin }) {
 
   return (
     <main className="grid min-h-dvh place-items-center p-4">
-      <Card className="w-full max-w-md">
+      <Card className="w-full max-w-md bg-card/92 shadow-xl backdrop-blur-sm">
         <CardHeader className="text-center">
-          <CardTitle className="text-xl">Who&apos;s using Orders?</CardTitle>
-          <CardDescription>Click your profile to enter, or add your name.</CardDescription>
+          <CardTitle className="text-xl">Who&apos;s using?</CardTitle>
+          <CardDescription>Choose your profile to enter, or add your name.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
           {loading ? (
@@ -244,6 +244,7 @@ export default function LoginPage({ onLogin }) {
               {error}
             </p>
           )}
+
         </CardContent>
       </Card>
 

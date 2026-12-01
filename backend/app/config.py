@@ -44,6 +44,7 @@ class Settings:
     timezone: str
     frontend_dist: str
     token_max_age: int  # seconds
+    uploads_dir: str
 
 
 def load_settings(env=os.environ) -> Settings:
@@ -66,6 +67,7 @@ def load_settings(env=os.environ) -> Settings:
         timezone=env.get("APP_TIMEZONE", "Asia/Kolkata"),
         frontend_dist=env.get("FRONTEND_DIST", str(PROJECT_ROOT / "frontend" / "dist")),
         token_max_age=60 * 60 * 24 * int(env.get("TOKEN_DAYS", "30")),
+        uploads_dir=env.get("UPLOADS_DIR", str(PROJECT_ROOT / "uploads")),
     )
 
 

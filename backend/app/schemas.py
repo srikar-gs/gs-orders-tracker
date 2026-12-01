@@ -6,6 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from .config import today_local
 
 OrderType = Literal["new", "adjustment"]
+Priority = Literal["low", "medium", "high"]
+Color = Literal["1 Col", "2 Col", "4 Col", ""]
+AdjustmentKind = Literal["", "reprint", "modification"]
 CustomerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 ProfileName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
@@ -45,10 +48,13 @@ class OrderCreate(BaseModel):
     order_date: date = Field(default_factory=today_local)
     customer_name: CustomerName
     product_name: str = Field("", max_length=150)
+    order_code: str = Field("", max_length=100)
     product_size: str = Field("", max_length=100)
-    price: float = Field(0, ge=0)
     uv: bool = False
     order_type: OrderType = "new"
+    adjustment_kind: AdjustmentKind = ""
+    priority: Priority = "medium"
+    color: Color = ""
     quantity: int = Field(1, ge=1)
     eta: date | None = None
     details: str = ""
@@ -70,10 +76,13 @@ class OrderUpdate(BaseModel):
     order_date: date | None = None
     customer_name: CustomerName | None = None
     product_name: str | None = Field(None, max_length=150)
+    order_code: str | None = Field(None, max_length=100)
     product_size: str | None = Field(None, max_length=100)
-    price: float | None = Field(None, ge=0)
     uv: bool | None = None
     order_type: OrderType | None = None
+    adjustment_kind: AdjustmentKind | None = None
+    priority: Priority | None = None
+    color: Color | None = None
     quantity: int | None = Field(None, ge=1)
     eta: date | None = None
     details: str | None = None
@@ -90,6 +99,16 @@ class OrderUpdate(BaseModel):
         return to_title_case(v) if v is not None else None
 
 
+class AttachmentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    original_name: str
+    content_type: str
+    size: int
+    url: str
+
+
 class OrderOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -97,10 +116,13 @@ class OrderOut(BaseModel):
     order_date: date
     customer_name: str
     product_name: str
+    order_code: str
     product_size: str
-    price: float
     uv: bool
     order_type: OrderType
+    adjustment_kind: AdjustmentKind
+    priority: Priority
+    color: Color
     quantity: int
     eta: date | None
     details: str
@@ -109,6 +131,11 @@ class OrderOut(BaseModel):
     created_by: str
     created_at: datetime
     updated_at: datetime
+    attachments: list[AttachmentOut] = []
+
+
+class BulkOrderCreate(BaseModel):
+    orders: list[OrderCreate] = Field(min_length=1, max_length=50)
 
 
 class OrdersPage(BaseModel):
@@ -118,6 +145,12 @@ class OrdersPage(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class DeletedOrderOut(OrderOut):
+    original_order_id: int
+    deleted_by: str
+    deleted_at: datetime
 
 
 class Stats(BaseModel):

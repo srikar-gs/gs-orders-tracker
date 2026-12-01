@@ -65,20 +65,20 @@ def test_today_local_is_a_date():
 
 def test_excel_export_round_trip():
     order = SimpleNamespace(
-        order_date=date(2026, 11, 27), customer_name="Ravi Traders", product_name="Brochures", product_size="24 x 36 in",
-        price=12500.5, uv=True, order_type="adjustment", quantity=50, eta=date(2026, 11, 30),
+        order_date=date(2026, 11, 27), customer_name="Ravi Traders", product_name="Brochures", order_code="JOB-024", product_size="60 × 90",
+        color="4 Col", priority="high", uv=True, order_type="adjustment", quantity=50, eta=date(2026, 11, 30),
         details="Gloss finish", finished=False, created_by="Alice",
     )
     no_eta = SimpleNamespace(**{**order.__dict__, "eta": None, "uv": False, "order_type": "new", "finished": True})
     ws = load_workbook(BytesIO(build_workbook([order, no_eta]))).active
 
-    assert [c.value for c in ws[1]][:4] == ["Date", "Customer", "Product", "Size"]
+    assert [c.value for c in ws[1]][:4] == ["S.No", "Date", "Customer", "Product"]
     row = [c.value for c in ws[2]]
-    assert row[1] == "Ravi Traders" and row[2] == "Brochures" and row[4] == 12500.5 and row[5] == "Yes" and row[6] == "Adjustment"
-    assert row[7] == 50 and row[10] == "No" and row[11] == "Alice"
-    assert ws[2][0].value.date() == date(2026, 11, 27)
+    assert row[0] == 1 and row[2] == "Ravi Traders" and row[3] == "Brochures" and row[4] == "JOB-024" and row[6] == "4 Col" and row[7] == "High" and row[8] == "Yes" and row[9] == "Adjustment"
+    assert row[10] == 50 and row[13] == "No" and row[14] == "Alice"
+    assert ws[2][1].value.date() == date(2026, 11, 27)
     row2 = [c.value for c in ws[3]]
-    assert row2[8] is None and row2[5] == "No" and row2[6] == "New" and row2[10] == "Yes"
+    assert row2[11] is None and row2[8] == "No" and row2[9] == "New" and row2[13] == "Yes"
 
 
 def test_excel_export_with_no_orders():

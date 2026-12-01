@@ -66,6 +66,23 @@ async function request(path, { method = "GET", body, raw = false } = {}) {
   return res.json()
 }
 
+async function uploadAttachment(orderId, file) {
+  const token = getToken()
+  const form = new FormData()
+  form.append("file", file)
+  let res
+  try {
+    res = await fetch(`/api/orders/${orderId}/attachments`, { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form })
+  } catch {
+    throw new ApiError("Can't reach the server while uploading the image.", 0)
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new ApiError(describeError(data.detail, "Could not upload the image"), res.status)
+  }
+  return res.json()
+}
+
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
@@ -84,11 +101,25 @@ export const api = {
   deleteProfile: (id) => request(`/profiles/${id}`, { method: "DELETE" }),
   login: (username) => request("/login", { method: "POST", body: { username } }),
   orders: ({ status, q }) => request(`/orders?${new URLSearchParams({ status, q: q || "" })}`),
-  ordersPage: ({ status, q, page, pageSize }) =>
-    request(`/orders/page?${new URLSearchParams({ status, q: q || "", page, page_size: pageSize })}`),
+  ordersPage: ({ status, q, page, pageSize, filters, sortBy, sortDirection }) => {
+    const params = new URLSearchParams({ status, q: q || "", page, page_size: pageSize, sort_by: sortBy, sort_direction: sortDirection })
+    Object.entries(filters || {}).forEach(([key, value]) => {
+      if (value !== "" && value !== null && value !== undefined) params.set(key, value)
+    })
+    return request(`/orders/page?${params}`)
+  },
   stats: () => request("/stats"),
   customers: () => request("/customers"),
+  products: () => request("/products"),
+  sizes: () => request("/sizes"),
+  trash: () => request("/trash"),
+  restoreTrash: (id) => request(`/trash/${id}/restore`, { method: "POST" }),
+  deleteTrash: (id) => request(`/trash/${id}`, { method: "DELETE" }),
+  clearTrash: () => request("/trash", { method: "DELETE" }),
   createOrder: (order) => request("/orders", { method: "POST", body: order }),
+  createOrdersBulk: (orders) => request("/orders/bulk", { method: "POST", body: { orders } }),
+  uploadAttachment,
+  preflight: () => request("/preflight"),
   updateOrder: (id, changes) => request(`/orders/${id}`, { method: "PATCH", body: changes }),
   deleteOrder: (id) => request(`/orders/${id}`, { method: "DELETE" }),
   async exportExcel({ status, q }) {

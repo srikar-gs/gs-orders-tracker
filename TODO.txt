@@ -1,0 +1,69 @@
+Dashboard
+-----------
+1. add logo 
+2. send deployed version to dad for testing 
+3. work on the feedback.
+4. check mobile version
+
+
+SECRET_KEY=BEd9MYytiZFfaf6HFeyBvkllRyY6Lpox69uVJVn8yNY5750IigtNH7n0eNtFOeVf
+
+
+Temporary serial number
+Total serial number
+
+4 types of work okesari 
+
+(W X H) in CM
+s.no
+current date time
+
+S.no 	Date	Customer	Product	
+
+Notes to come last
+
+rows alternative color scheme check
+priority field (low, med, high)
+logo address/
+file upload
+remove price column
+reprint option in adjustment ()
+2 color 4 color single color 
+1 col
+2 col
+4 col
+
+group by by months, alternative color, 
+
+ADD CODE FIELD
+------------------------------------------
+
+new work
+thumbnail viewer for previous works
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

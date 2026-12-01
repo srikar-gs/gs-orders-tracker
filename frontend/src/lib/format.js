@@ -17,11 +17,10 @@ export function formatDay(iso) {
   if (!iso) return "—"
   const [y, m, d] = iso.split("-").map(Number)
   const date = new Date(y, m - 1, d)
-  const sameYear = y === new Date().getFullYear()
   return date.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
-    ...(sameYear ? {} : { year: "numeric" }),
+    year: "numeric",
   })
 }
 

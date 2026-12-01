@@ -81,6 +81,7 @@ The database lives on Neon, so redeploys and restarts never lose orders.
 | `APP_ENV` | unset | `dev` allows the dev defaults above |
 | `APP_TIMEZONE` | `Asia/Kolkata` | decides what "due today" means |
 | `TOKEN_DAYS` | `30` | how long a login lasts |
+| `UPLOADS_DIR` | `uploads/` in the project | local image storage; use persistent/object storage in production |
 
 ## Known limits (fine for 5-6 people, worth knowing)
 
@@ -88,10 +89,10 @@ The database lives on Neon, so redeploys and restarts never lose orders.
   [Alembic](https://alembic.sqlalchemy.org) migrations first.
 - Passwords live in the `USERS` environment variable, not in the database. Use long ones; there is no lockout after wrong guesses.
 - Orders are fetched in full (up to 300 per view); use search for older ones.
-- The "Price" field is stored as entered. Whether it means per piece or total is up to your team; a total column is a one-line addition.
+- Reference images are stored on the configured `UPLOADS_DIR` for local use. On Render or another stateless host, point this at persistent object storage (such as Cloudflare R2 or S3) before relying on uploads across deployments.
 
-## Phase 2 notes: attachments
+## Reference images
 
-Store files in object storage (for example Cloudflare R2), not in the database or on the app server's disk. Keep a small
-`attachments` table (order id, file key, size, uploaded at), upload straight from the browser with a presigned URL,
-compress images before uploading, and give each file a delete button.
+The database contains only image metadata and the related order ID; image files live in the configured uploads location.
+This avoids making PostgreSQL backups unnecessarily large. For production, use object storage (for example Cloudflare R2 or S3)
+behind the same attachment metadata model rather than a container's temporary filesystem.

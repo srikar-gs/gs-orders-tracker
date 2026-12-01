@@ -56,9 +56,37 @@
     @apply bg-background text-foreground font-sans antialiased;
     min-height: 100vh;
     background-image:
-      linear-gradient(132deg, transparent 0 59%, oklch(0.91 0.012 250 / 0.45) 59% 60%, transparent 60%),
-      linear-gradient(45deg, transparent 0 72%, oklch(0.94 0.012 250 / 0.6) 72% 73%, transparent 73%),
-      linear-gradient(135deg, oklch(0.985 0.006 250) 0%, oklch(0.97 0.01 250) 100%);
+      linear-gradient(135deg, oklch(0.985 0.01 250 / 0.78), oklch(0.96 0.012 250 / 0.8)),
+      url("/app-background.jpg");
+    background-position: center;
+    background-size: cover;
     background-attachment: fixed;
+  }
+
+  #root {
+    position: relative;
+    isolation: isolate;
+  }
+
+  #root::before,
+  #root::after {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    z-index: -1;
+    width: 52vw;
+    content: "";
+    pointer-events: none;
+    background: url("/app-background.jpg") center / cover no-repeat;
+    opacity: 0.48;
+  }
+
+  #root::before {
+    left: 0;
+    transform: scaleX(-1);
+  }
+
+  #root::after {
+    right: 0;
   }
 }
