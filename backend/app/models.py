@@ -67,7 +67,9 @@ class OrderAttachment(Base):
 
     @property
     def url(self) -> str:
-        return f"/uploads/{self.stored_name}"
+        from .storage import public_url
+
+        return public_url(self.stored_name)
 
 
 class DeletedOrder(Base):

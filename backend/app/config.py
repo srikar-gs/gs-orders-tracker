@@ -44,7 +44,11 @@ class Settings:
     timezone: str
     frontend_dist: str
     token_max_age: int  # seconds
-    uploads_dir: str
+    object_storage_endpoint: str
+    object_storage_access_key: str
+    object_storage_secret_key: str
+    object_storage_bucket: str
+    object_storage_region: str
 
 
 def load_settings(env=os.environ) -> Settings:
@@ -67,7 +71,11 @@ def load_settings(env=os.environ) -> Settings:
         timezone=env.get("APP_TIMEZONE", "Asia/Kolkata"),
         frontend_dist=env.get("FRONTEND_DIST", str(PROJECT_ROOT / "frontend" / "dist")),
         token_max_age=60 * 60 * 24 * int(env.get("TOKEN_DAYS", "30")),
-        uploads_dir=env.get("UPLOADS_DIR", str(PROJECT_ROOT / "uploads")),
+        object_storage_endpoint=env.get("OBJECT_STORAGE_ENDPOINT", env.get("AWS_ENDPOINT_URL_S3", "")),
+        object_storage_access_key=env.get("OBJECT_STORAGE_ACCESS_KEY", env.get("AWS_ACCESS_KEY_ID", "")),
+        object_storage_secret_key=env.get("OBJECT_STORAGE_SECRET_KEY", env.get("AWS_SECRET_ACCESS_KEY", "")),
+        object_storage_bucket=env.get("OBJECT_STORAGE_BUCKET", "uploads"),
+        object_storage_region=env.get("OBJECT_STORAGE_REGION", env.get("AWS_REGION", "us-east-1")),
     )
 
 

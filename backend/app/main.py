@@ -7,8 +7,8 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from .exporter import build_workbook
 from .models import DeletedOrder, Order, OrderAttachment, Profile
 from .schemas import BulkOrderCreate, DeletedOrderOut, LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, to_title_case
 from .security import make_token, read_token
+from .storage import configured as storage_configured, delete as delete_from_storage, upload as upload_to_storage, verify_bucket
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 StatusFilter = Literal["all", "pending", "due_today", "overdue", "finished"]
@@ -57,17 +58,20 @@ def health():
 @api.get("/preflight")
 def preflight(db: Db):
     """Readiness check used by the UI before it starts loading orders."""
-    checks = {"database": False, "uploads": False}
+    checks = {"database": False, "object_storage": False}
     try:
         db.execute(select(1))
         checks["database"] = True
     except Exception:
         logger.exception("Preflight database check failed")
     try:
-        Path(settings.uploads_dir).mkdir(parents=True, exist_ok=True)
-        checks["uploads"] = True
-    except OSError:
-        logger.exception("Preflight upload storage check failed")
+        if storage_configured():
+            verify_bucket()
+            checks["object_storage"] = True
+        else:
+            logger.error("Neon Object Storage is not configured")
+    except Exception:
+        logger.exception("Preflight object storage check failed")
     if not all(checks.values()):
         raise HTTPException(503, detail={"message": "A required service is unavailable.", "checks": checks})
     return {"ok": True, "checks": checks}
@@ -325,18 +329,19 @@ async def upload_attachment(order_id: int, _: User, db: Db, file: UploadFile = F
     if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
         suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}[file.content_type]
     stored_name = f"{uuid4().hex}{suffix}"
-    target = Path(settings.uploads_dir) / stored_name
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(contents)
+        upload_to_storage(stored_name, contents, file.content_type)
         db.add(OrderAttachment(order_id=order.id, original_name=Path(file.filename or "image").name, stored_name=stored_name, content_type=file.content_type, size=len(contents)))
         db.commit()
         db.refresh(order)
     except Exception:
         db.rollback()
-        target.unlink(missing_ok=True)
+        try:
+            delete_from_storage(stored_name)
+        except Exception:
+            logger.exception("Could not clean up failed object storage upload", extra={"object_key": stored_name})
         logger.exception("Order image upload failed", extra={"order_id": order_id})
-        raise HTTPException(500, "Could not store the reference image.")
+        raise HTTPException(503, "Could not store the reference image. Check Neon Object Storage settings.")
     return order
 
 
@@ -531,8 +536,6 @@ async def unexpected_error(_, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "An unexpected server error occurred. It has been logged."})
 
 app.include_router(api)
-Path(settings.uploads_dir).mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=settings.uploads_dir), name="uploads")
 
 if Path(settings.frontend_dist).is_dir():
     # Production: FastAPI also serves the built React app.
