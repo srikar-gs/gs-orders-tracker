@@ -1,7 +1,7 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, Date, DateTime, Float, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import today_local
 from .db import Base
@@ -26,10 +26,16 @@ class Order(Base):
     order_date: Mapped[date] = mapped_column(Date, default=today_local, index=True)
     customer_name: Mapped[str] = mapped_column(String(200), index=True)
     product_name: Mapped[str] = mapped_column(String(150), default="", index=True)
+    order_code: Mapped[str] = mapped_column(String(100), default="", index=True)
     product_size: Mapped[str] = mapped_column(String(100), default="")
+    # Kept private for existing PostgreSQL installations that still require this legacy column.
+    # It is always written as 0 and is no longer exposed by the API or UI.
     price: Mapped[float] = mapped_column(Float, default=0)
     uv: Mapped[bool] = mapped_column(Boolean, default=False)
     order_type: Mapped[str] = mapped_column(String(20), default="new")  # "new" | "adjustment"
+    adjustment_kind: Mapped[str] = mapped_column(String(40), default="")
+    priority: Mapped[str] = mapped_column(String(10), default="medium", index=True)
+    color: Mapped[str] = mapped_column(String(10), default="")
     quantity: Mapped[int] = mapped_column(Integer, default=1)
     eta: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     details: Mapped[str] = mapped_column(Text, default="")
@@ -40,3 +46,55 @@ class Order(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+    attachments: Mapped[list["OrderAttachment"]] = relationship(
+        back_populates="order", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class OrderAttachment(Base):
+    """Metadata stays in the database; the image bytes live in configured file/object storage."""
+
+    __tablename__ = "order_attachments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    original_name: Mapped[str] = mapped_column(String(255))
+    stored_name: Mapped[str] = mapped_column(String(255), unique=True)
+    content_type: Mapped[str] = mapped_column(String(100))
+    size: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    order: Mapped[Order] = relationship(back_populates="attachments")
+
+    @property
+    def url(self) -> str:
+        return f"/uploads/{self.stored_name}"
+
+
+class DeletedOrder(Base):
+    """An order moved to Trash. Kept separate so the active orders table stays unchanged."""
+
+    __tablename__ = "deleted_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    original_order_id: Mapped[int] = mapped_column(Integer, index=True)
+    order_date: Mapped[date] = mapped_column(Date, index=True)
+    customer_name: Mapped[str] = mapped_column(String(200), index=True)
+    product_name: Mapped[str] = mapped_column(String(150), default="")
+    order_code: Mapped[str] = mapped_column(String(100), default="")
+    product_size: Mapped[str] = mapped_column(String(100), default="")
+    price: Mapped[float] = mapped_column(Float, default=0)
+    uv: Mapped[bool] = mapped_column(Boolean, default=False)
+    order_type: Mapped[str] = mapped_column(String(20), default="new")
+    adjustment_kind: Mapped[str] = mapped_column(String(40), default="")
+    priority: Mapped[str] = mapped_column(String(10), default="medium")
+    color: Mapped[str] = mapped_column(String(10), default="")
+    quantity: Mapped[int] = mapped_column(Integer, default=1)
+    eta: Mapped[date | None] = mapped_column(Date, nullable=True)
+    details: Mapped[str] = mapped_column(Text, default="")
+    finished: Mapped[bool] = mapped_column(Boolean, default=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(50), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[str] = mapped_column(String(50), default="")
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)

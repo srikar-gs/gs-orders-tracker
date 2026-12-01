@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -17,6 +17,23 @@ def _make_engine(url: str):
 
 engine = _make_engine(settings.database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def apply_lightweight_migrations():
+    """Add safe columns for deployments that predate Alembic migrations."""
+    additions = {
+        "orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''"},
+        "deleted_orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''"},
+    }
+    with engine.begin() as connection:
+        inspector = inspect(connection)
+        for table, columns in additions.items():
+            if not inspector.has_table(table):
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, definition in columns.items():
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {definition}"))
 
 
 def get_db():

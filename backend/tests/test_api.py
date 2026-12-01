@@ -8,7 +8,7 @@ from app.config import today_local
 
 
 def make(client, auth, **overrides):
-    body = {"customer_name": "Ravi Traders", "product_size": "24 x 36 in", "price": 12500, "quantity": 50}
+    body = {"customer_name": "Ravi Traders", "product_size": "60 × 90", "quantity": 50}
     body.update(overrides)
     res = client.post("/api/orders", json=body, headers=auth)
     assert res.status_code == 201, res.text
@@ -46,17 +46,18 @@ def test_orders_require_login(client):
 
 
 def test_create_defaults_and_fields(client, auth):
-    order = make(client, auth, uv=True, order_type="adjustment", details="Gloss")
+    order = make(client, auth, uv=True, order_type="adjustment", details="Gloss", order_code="JOB-024")
     assert order["created_by"] == "Alice"
     assert order["order_date"] == today_local().isoformat()
     assert order["finished"] is False and order["eta"] is None
     assert order["uv"] is True and order["order_type"] == "adjustment"
+    assert order["order_code"] == "JOB-024"
 
 
 def test_create_validation(client, auth):
     assert client.post("/api/orders", json={"customer_name": "  "}, headers=auth).status_code == 422
     assert client.post("/api/orders", json={"customer_name": "A", "quantity": 0}, headers=auth).status_code == 422
-    assert client.post("/api/orders", json={"customer_name": "A", "price": -1}, headers=auth).status_code == 422
+    assert client.post("/api/orders", json={"customer_name": "A", "priority": "urgent"}, headers=auth).status_code == 422
     assert client.post("/api/orders", json={"customer_name": "A", "order_type": "x"}, headers=auth).status_code == 422
 
 
@@ -76,8 +77,8 @@ def test_toggle_finished_and_filters(client, auth):
         assert res.status_code == 200
         return [o["customer_name"] for o in res.json()]
 
-    # Pending: soonest ETA first, orders without an ETA last
-    assert names("pending") == ["Overdue Co", "Today Co", "Later Co", "No Eta Co"]
+    # Pending: newest created entries first; monthly grouping is stable in the UI.
+    assert names("pending") == ["No Eta Co", "Later Co", "Today Co", "Overdue Co"]
     assert names("overdue") == ["Overdue Co"]
     assert names("due_today") == ["Today Co"]
 
@@ -93,26 +94,57 @@ def test_toggle_finished_and_filters(client, auth):
 
 
 def test_search(client, auth):
-    make(client, auth, customer_name="Lakshmi Stores", details="Matte lamination")
-    make(client, auth, customer_name="Sai Enterprises", details="deliver to Benz Circle")
+    make(client, auth, customer_name="Lakshmi Stores", details="Matte lamination", order_type="new")
+    make(client, auth, customer_name="Sai Enterprises", details="deliver to Benz Circle", order_type="adjustment")
     names = lambda q: [o["customer_name"] for o in client.get("/api/orders", params={"status": "all", "q": q}, headers=auth).json()]
     assert names("lakshmi") == ["Lakshmi Stores"]
     assert names("benz") == ["Sai Enterprises"]
     assert names("lamination") == ["Lakshmi Stores"]
+    assert names("new") == ["Lakshmi Stores"]
     assert names("zzz") == []
+
+
+def test_order_page_filters_and_sorts(client, auth):
+    make(client, auth, customer_name="Zebra Prints", product_name="Posters", product_size="A3", quantity=4, priority="high")
+    make(
+        client,
+        auth,
+        customer_name="Alpha Designs",
+        product_name="Flyers",
+        product_size="A4",
+        quantity=8,
+        priority="low",
+        order_type="adjustment",
+    )
+
+    filtered = client.get(
+        "/api/orders/page",
+        params={"status": "all", "page": 1, "page_size": 10, "product": "fly", "order_type": "adjustment"},
+        headers=auth,
+    )
+    assert filtered.status_code == 200
+    assert filtered.json()["total"] == 1
+    assert filtered.json()["items"][0]["customer_name"] == "Alpha Designs"
+
+    sorted_orders = client.get(
+        "/api/orders/page",
+        params={"status": "all", "page": 1, "page_size": 10, "sort_by": "customer_name", "sort_direction": "desc"},
+        headers=auth,
+    )
+    assert [order["customer_name"] for order in sorted_orders.json()["items"]] == ["Zebra Prints", "Alpha Designs"]
 
 
 def test_patch_edit_and_clear_eta(client, auth):
     order = make(client, auth, eta=today_local().isoformat())
-    res = client.patch(f"/api/orders/{order['id']}", json={"price": 999, "eta": None, "customer_name": None}, headers=auth)
+    res = client.patch(f"/api/orders/{order['id']}", json={"priority": "high", "eta": None, "customer_name": None}, headers=auth)
     body = res.json()
     assert res.status_code == 200
-    assert body["price"] == 999 and body["eta"] is None
+    assert body["priority"] == "high" and body["eta"] is None
     assert body["customer_name"] == "Ravi Traders"  # null never wipes required fields
 
 
 def test_patch_and_delete_unknown_order(client, auth):
-    assert client.patch("/api/orders/9999", json={"price": 1}, headers=auth).status_code == 404
+    assert client.patch("/api/orders/9999", json={"priority": "high"}, headers=auth).status_code == 404
     assert client.delete("/api/orders/9999", headers=auth).status_code == 404
 
 
@@ -122,11 +154,39 @@ def test_delete(client, auth):
     assert client.get("/api/orders", params={"status": "all"}, headers=auth).json() == []
 
 
+def test_trash_restores_and_permanently_deletes_orders(client, auth):
+    order = make(client, auth, customer_name="Archive Me", product_name="Poster", product_size="A3")
+    assert client.delete(f"/api/orders/{order['id']}", headers=auth).status_code == 204
+
+    trash = client.get("/api/trash", headers=auth)
+    assert trash.status_code == 200
+    archived = trash.json()[0]
+    assert archived["original_order_id"] == order["id"]
+    assert archived["customer_name"] == "Archive Me"
+
+    restored = client.post(f"/api/trash/{archived['id']}/restore", headers=auth)
+    assert restored.status_code == 200
+    assert restored.json()["customer_name"] == "Archive Me"
+    assert client.get("/api/trash", headers=auth).json() == []
+
+    assert client.delete(f"/api/orders/{restored.json()['id']}", headers=auth).status_code == 204
+    archived_id = client.get("/api/trash", headers=auth).json()[0]["id"]
+    assert client.delete(f"/api/trash/{archived_id}", headers=auth).status_code == 204
+    assert client.get("/api/trash", headers=auth).json() == []
+
+
 def test_customers_most_recent_first_without_duplicates(client, auth):
     make(client, auth, customer_name="Ravi")
     make(client, auth, customer_name="Sai")
     make(client, auth, customer_name="Ravi")
     assert client.get("/api/customers", headers=auth).json() == ["Ravi", "Sai"]
+
+
+def test_product_and_size_suggestions(client, auth):
+    make(client, auth, product_name="Visiting Cards", product_size="A4")
+    make(client, auth, product_name="Posters", product_size="A3")
+    assert client.get("/api/products", headers=auth).json() == ["Posters", "Visiting Cards"]
+    assert client.get("/api/sizes", headers=auth).json() == ["A3", "A4"]
 
 
 def test_stats(client, auth):
@@ -145,4 +205,11 @@ def test_export_xlsx(client, auth):
     assert "spreadsheetml" in res.headers["content-type"]
     assert "attachment" in res.headers["content-disposition"]
     ws = load_workbook(BytesIO(res.content)).active
-    assert ws[2][1].value == "Export Me" and ws[2][2].value == "Flyers" and ws[2][5].value == "Yes"
+    assert ws[2][2].value == "Export Me" and ws[2][3].value == "Flyers" and ws[2][8].value == "Yes"
+
+
+def test_bulk_orders_and_preflight(client, auth):
+    payload = {"orders": [{"customer_name": "One", "priority": "high"}, {"customer_name": "Two", "color": "4 Col"}]}
+    result = client.post("/api/orders/bulk", json=payload, headers=auth)
+    assert result.status_code == 201 and [item["customer_name"] for item in result.json()] == ["One", "Two"]
+    assert client.get("/api/preflight").json()["ok"] is True

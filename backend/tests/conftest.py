@@ -29,12 +29,13 @@ def client():
 
 @pytest.fixture(autouse=True)
 def clean_orders(request):
-    """Empty the orders table before every API test."""
+    """Empty active and archived orders before every API test."""
     if "client" in request.fixturenames:
         from app.db import SessionLocal
-        from app.models import Order
+        from app.models import DeletedOrder, Order
 
         with SessionLocal() as db:
+            db.query(DeletedOrder).delete()
             db.query(Order).delete()
             db.commit()
     yield

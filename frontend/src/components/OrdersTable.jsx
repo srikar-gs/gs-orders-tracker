@@ -1,143 +1,40 @@
-import { Check, Pencil, RotateCcw, Trash2 } from "lucide-react"
+import { Fragment, useState } from "react"
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown, ChevronLeft, ChevronRight, Pencil, RotateCcw, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { cn } from "@/lib/utils"
-import { etaState, formatDay, formatMoney, todayISO } from "@/lib/format"
+import { etaState, formatDay, todayISO } from "@/lib/format"
+import { notesSummary } from "@/lib/notes"
 
-function Tags({ order }) {
-  return (
-    <div className="flex flex-wrap gap-1">
-      {order.uv && <Badge variant="uv">UV</Badge>}
-      {order.order_type === "adjustment" ? (
-        <Badge variant="warning">Adjustment</Badge>
-      ) : (
-        <Badge variant="secondary">New</Badge>
-      )}
-      {order.finished && <Badge variant="success">Finished</Badge>}
-    </div>
-  )
+function Priority({ order }) { const style = order.priority === "high" ? "border-red-300 bg-red-50 text-red-700" : order.priority === "low" ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-orange-300 bg-orange-50 text-orange-700"; return <div className="flex flex-wrap gap-1"><span className={cn("inline-flex rounded-full border px-2 py-0.5 text-xs font-medium capitalize", style)}>{order.priority}</span>{order.finished && <Badge variant="success">Finished</Badge>}</div> }
+function PrintColors({ value }) { if (!value) return <span className="text-muted-foreground">—</span>; const style = value === "4 Col" ? "border-amber-300 bg-amber-50 text-amber-800" : value === "2 Col" ? "border-violet-300 bg-violet-50 text-violet-800" : "border-sky-300 bg-sky-50 text-sky-800"; return <span className={cn("inline-flex rounded-full border px-2 py-0.5 text-xs font-medium", style)}>{value}</span> }
+function Eta({ order, today }) { const state = etaState(order, today); if (state === "none") return <span className="text-muted-foreground">—</span>; return <div className={cn("whitespace-nowrap", state === "overdue" && "font-medium text-red-600", state === "today" && "font-medium text-amber-600")}>{state === "today" ? "Today" : formatDay(order.eta)}{state === "overdue" && <div className="text-xs">Overdue</div>}</div> }
+function Actions({ order, onToggle, onEdit, onDelete }) { return <div className="flex items-center justify-end gap-1"><Button size="sm" variant={order.finished ? "ghost" : "outline"} onClick={() => onToggle(order)}>{order.finished ? <RotateCcw /> : <Check />}{order.finished ? "Reopen" : "Done"}</Button><Button size="icon" variant="ghost" aria-label={`Edit order for ${order.customer_name}`} onClick={() => onEdit(order)}><Pencil /></Button><Button size="icon" variant="ghost" aria-label={`Delete order for ${order.customer_name}`} onClick={() => onDelete(order)}><Trash2 /></Button></div> }
+function Notes({ details }) { const text = notesSummary(details); return text ? <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{text}</p> : <span className="text-muted-foreground">—</span> }
+
+function ImageGallery({ attachments = [] }) {
+  const [selected, setSelected] = useState(null)
+  if (!attachments.length) return <span className="text-muted-foreground">—</span>
+  const active = selected === null ? null : attachments[selected]
+  const previous = () => setSelected((selected - 1 + attachments.length) % attachments.length)
+  const next = () => setSelected((selected + 1) % attachments.length)
+  return <><div className="flex items-center gap-1">{attachments.slice(0, 2).map((file, index) => <button key={file.id} type="button" className="overflow-hidden rounded-md border bg-muted hover:ring-2 hover:ring-ring" onClick={() => setSelected(index)}><img src={file.url} alt={file.original_name} className="size-12 object-cover" /></button>)}{attachments.length > 2 && <button type="button" className="inline-flex size-12 items-center justify-center rounded-md border bg-muted text-xs font-semibold hover:bg-accent" onClick={() => setSelected(2)}>+{attachments.length - 2}</button>}</div><Dialog open={selected !== null} onOpenChange={open => !open && setSelected(null)}><DialogContent className="sm:max-w-3xl"><DialogHeader><DialogTitle>{active?.original_name} <span className="font-normal text-muted-foreground">({(selected || 0) + 1} of {attachments.length})</span></DialogTitle></DialogHeader>{active && <div className="grid gap-3"><div className="relative flex min-h-72 items-center justify-center rounded-lg bg-muted"><img src={active.url} alt={active.original_name} className="max-h-[60vh] max-w-full object-contain" />{attachments.length > 1 && <><Button type="button" size="icon" variant="secondary" aria-label="Previous image" className="absolute left-3" onClick={previous}><ChevronLeft /></Button><Button type="button" size="icon" variant="secondary" aria-label="Next image" className="absolute right-3" onClick={next}><ChevronRight /></Button></>}</div><div className="flex flex-wrap gap-2">{attachments.map((file, index) => <button key={file.id} type="button" onClick={() => setSelected(index)} className={cn("overflow-hidden rounded border", index === selected && "ring-2 ring-primary")}><img src={file.url} alt={file.original_name} className="size-12 object-cover" /></button>)}</div></div>}</DialogContent></Dialog></>
 }
 
-function Eta({ order, today }) {
-  const state = etaState(order, today)
-  if (state === "none") return <span className="text-muted-foreground">—</span>
-  return (
-    <div className="whitespace-nowrap">
-      <div className={cn(state === "overdue" && "font-medium text-red-600", state === "today" && "font-medium text-amber-600")}>
-        {state === "today" ? "Today" : formatDay(order.eta)}
-      </div>
-      {state === "overdue" && <div className="text-xs text-red-600">Overdue</div>}
-    </div>
-  )
-}
+function Head({ field, label, sortBy, sortDirection, onSort }) { const active = sortBy === field; const Icon = active ? (sortDirection === "asc" ? ArrowUp : ArrowDown) : ArrowUpDown; return <TableHead><button type="button" onClick={() => onSort(field)} className="inline-flex items-center gap-1 hover:text-foreground"><span>{label}</span><Icon className="size-3.5" /></button></TableHead> }
+function monthLabel(date) { const [year, month] = date.split("-").map(Number); return new Date(year, month - 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" }) }
+function Empty({ filter, searching }) { return <p className="px-4 py-12 text-center text-sm text-muted-foreground">{searching ? "No orders match your search." : filter === "finished" ? "Nothing finished yet." : "No orders here. Add one with the form."}</p> }
 
-function Actions({ order, onToggle, onEdit, onDelete }) {
-  return (
-    <div className="flex items-center justify-end gap-1">
-      <Button size="sm" variant={order.finished ? "ghost" : "outline"} onClick={() => onToggle(order)}>
-        {order.finished ? <RotateCcw /> : <Check />}
-        {order.finished ? "Reopen" : "Mark done"}
-      </Button>
-      <Button size="icon" variant="ghost" aria-label={`Edit order for ${order.customer_name}`} onClick={() => onEdit(order)}>
-        <Pencil />
-      </Button>
-      <Button size="icon" variant="ghost" aria-label={`Delete order for ${order.customer_name}`} onClick={() => onDelete(order)}>
-        <Trash2 />
-      </Button>
-    </div>
-  )
-}
-
-function Empty({ filter, searching }) {
-  const message = searching
-    ? "No orders match your search."
-    : filter === "finished"
-      ? "Nothing finished yet."
-      : "No orders here. Add one with the form."
-  return <p className="px-4 py-12 text-center text-sm text-muted-foreground">{message}</p>
-}
-
-export default function OrdersTable({ orders, filter, searching, loading, onToggle, onEdit, onDelete }) {
+export default function OrdersTable({ orders, filter, searching, loading, onToggle, onEdit, onDelete, sortBy, sortDirection, onSort, page = 1, pageSize = 10 }) {
   const today = todayISO()
-
+  const [collapsedMonths, setCollapsedMonths] = useState({})
   if (loading) return <p className="px-4 py-12 text-center text-sm text-muted-foreground">Loading orders…</p>
-  if (orders.length === 0) return <Empty filter={filter} searching={searching} />
-
-  return (
-    <>
-      {/* Phones: one card per order */}
-      <ul className="divide-y md:hidden">
-        {orders.map((order) => (
-          <li key={order.id} className={cn("grid gap-2 p-4", order.finished && "opacity-60")}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="truncate font-medium">{order.customer_name}</p>
-                <p className="text-sm text-muted-foreground">
-                  {[order.product_name, order.product_size, `Qty ${order.quantity}`, formatMoney(order.price)].filter(Boolean).join(", ")}
-                </p>
-              </div>
-              <div className="text-right text-sm">
-                <p className="text-xs text-muted-foreground">ETA</p>
-                <Eta order={order} today={today} />
-              </div>
-            </div>
-            <Tags order={order} />
-            {order.details && <p className="text-sm">{order.details}</p>}
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-muted-foreground">
-                {formatDay(order.order_date)}, by {order.created_by}
-              </p>
-              <Actions order={order} onToggle={onToggle} onEdit={onEdit} onDelete={onDelete} />
-            </div>
-          </li>
-        ))}
-      </ul>
-
-      {/* Tablets and desktops: a real table */}
-      <div className="hidden md:block">
-        <Table>
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              <TableHead>Customer</TableHead>
-              <TableHead>Product</TableHead>
-              <TableHead>Size</TableHead>
-              <TableHead className="text-right">Qty</TableHead>
-              <TableHead className="text-right">Price</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Date</TableHead>
-              <TableHead>ETA</TableHead>
-              <TableHead>
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {orders.map((order) => (
-              <TableRow key={order.id} className={cn(order.finished && "opacity-60")}>
-                <TableCell className="max-w-64">
-                  <p className="truncate font-medium">{order.customer_name}</p>
-                  {order.details && <p className="line-clamp-1 text-xs text-muted-foreground">{order.details}</p>}
-                </TableCell>
-                <TableCell className="whitespace-nowrap">{order.product_name || "—"}</TableCell>
-                <TableCell className="whitespace-nowrap">{order.product_size || "—"}</TableCell>
-                <TableCell className="text-right tabular-nums">{order.quantity}</TableCell>
-                <TableCell className="text-right whitespace-nowrap tabular-nums">{formatMoney(order.price)}</TableCell>
-                <TableCell>
-                  <Tags order={order} />
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-muted-foreground">{formatDay(order.order_date)}</TableCell>
-                <TableCell>
-                  <Eta order={order} today={today} />
-                </TableCell>
-                <TableCell>
-                  <Actions order={order} onToggle={onToggle} onEdit={onEdit} onDelete={onDelete} />
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-    </>
-  )
+  if (!orders.length) return <Empty filter={filter} searching={searching} />
+  const groups = orders.reduce((all, order, index) => { const month = monthLabel(order.order_date); const group = all[all.length - 1]; if (!group || group.label !== month) all.push({ label: month, items: [] }); all[all.length - 1].items.push({ order, index }); return all }, [])
+  return <>
+    <ul className="divide-y md:hidden">{orders.map((order, index) => <li key={order.id} className={cn("grid gap-2 p-4", index % 2 && "bg-muted/25", order.finished && "opacity-60")}><p className="text-xs font-semibold text-primary">#{(page - 1) * pageSize + index + 1} · {formatDay(order.order_date)}</p><div className="flex justify-between gap-3"><div><p className="font-medium">{order.customer_name}</p><p className="text-sm text-muted-foreground">{[order.product_name, order.order_code && `Code ${order.order_code}`, order.product_size, `Qty ${order.quantity}`].filter(Boolean).join(" · ")}</p></div><Eta order={order} today={today} /></div><div className="flex flex-wrap gap-2 text-xs"><span>UV: {order.uv ? "Yes" : "No"}</span><PrintColors value={order.color}/><Priority order={order}/></div><ImageGallery attachments={order.attachments}/><Notes details={order.details}/><Actions order={order} onToggle={onToggle} onEdit={onEdit} onDelete={onDelete}/></li>)}</ul>
+    <div className="hidden md:block"><Table><TableHeader><TableRow><TableHead>S.No</TableHead><Head field="order_date" label="Date" {...{ sortBy, sortDirection, onSort }}/><Head field="customer_name" label="Customer" {...{ sortBy, sortDirection, onSort }}/><Head field="product_name" label="Product" {...{ sortBy, sortDirection, onSort }}/><TableHead>Code</TableHead><Head field="product_size" label="Size (W × H CM)" {...{ sortBy, sortDirection, onSort }}/><TableHead>Print colors</TableHead><Head field="quantity" label="Qty" {...{ sortBy, sortDirection, onSort }}/><TableHead>UV</TableHead><Head field="priority" label="Priority" {...{ sortBy, sortDirection, onSort }}/><Head field="order_type" label="Type" {...{ sortBy, sortDirection, onSort }}/><Head field="eta" label="ETA" {...{ sortBy, sortDirection, onSort }}/><TableHead>Images</TableHead><TableHead>Order notes</TableHead><TableHead><span className="sr-only">Actions</span></TableHead></TableRow></TableHeader><TableBody>{groups.map(group => <Fragment key={group.label}><TableRow className="hover:bg-primary/5"><TableCell colSpan={15} className="bg-primary/5 p-0"><button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-primary hover:bg-primary/10" onClick={() => setCollapsedMonths(value => ({ ...value, [group.label]: !value[group.label] }))}>{collapsedMonths[group.label] ? <ChevronRight className="size-4" /> : <ChevronDown className="size-4" />}{group.label}<span className="text-muted-foreground">({group.items.length})</span></button></TableCell></TableRow>{!collapsedMonths[group.label] && group.items.map(({ order, index }) => <TableRow key={order.id} className={cn(index % 2 && "bg-muted/25", order.finished && "opacity-60")}><TableCell className="tabular-nums text-muted-foreground">{(page - 1) * pageSize + index + 1}</TableCell><TableCell className="whitespace-nowrap text-muted-foreground">{formatDay(order.order_date)}</TableCell><TableCell className="max-w-48 font-medium">{order.customer_name}</TableCell><TableCell>{order.product_name || "—"}</TableCell><TableCell>{order.order_code || "—"}</TableCell><TableCell>{order.product_size || "—"}</TableCell><TableCell><PrintColors value={order.color}/></TableCell><TableCell className="text-right tabular-nums">{order.quantity}</TableCell><TableCell>{order.uv ? "Yes" : "No"}</TableCell><TableCell><Priority order={order}/></TableCell><TableCell>{order.order_type === "adjustment" ? (order.adjustment_kind || "Adjustment") : "New"}</TableCell><TableCell><Eta order={order} today={today}/></TableCell><TableCell><ImageGallery attachments={order.attachments}/></TableCell><TableCell className="min-w-56 max-w-80"><Notes details={order.details}/></TableCell><TableCell><Actions order={order} onToggle={onToggle} onEdit={onEdit} onDelete={onDelete}/></TableCell></TableRow>)}</Fragment>)}</TableBody></Table></div>
+  </>
 }

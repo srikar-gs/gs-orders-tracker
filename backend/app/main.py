@@ -1,25 +1,33 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+import logging
 from pathlib import Path
+from uuid import uuid4
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from .config import settings, today_local
-from .db import Base, SessionLocal, engine, get_db
+from .db import Base, SessionLocal, apply_lightweight_migrations, engine, get_db
 from .exporter import build_workbook
-from .models import Order, Profile
-from .schemas import LoginIn, LoginOut, OrderCreate, OrderOut, OrderUpdate, ProfileIn, ProfileOut, Stats, to_title_case
+from .models import DeletedOrder, Order, OrderAttachment, Profile
+from .schemas import BulkOrderCreate, DeletedOrderOut, LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, to_title_case
 from .security import make_token, read_token
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 StatusFilter = Literal["all", "pending", "due_today", "overdue", "finished"]
+SortField = Literal["default", "customer_name", "product_name", "product_size", "quantity", "priority", "order_type", "order_date", "eta"]
+SortDirection = Literal["asc", "desc"]
 
 bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger("order_tracker")
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def current_user(
@@ -43,7 +51,26 @@ api = APIRouter(prefix="/api")
 
 @api.get("/health")
 def health():
-    return {"ok": True}  # point the uptime pinger here
+    return {"ok": True}  # liveness: suitable for an uptime pinger
+
+
+@api.get("/preflight")
+def preflight(db: Db):
+    """Readiness check used by the UI before it starts loading orders."""
+    checks = {"database": False, "uploads": False}
+    try:
+        db.execute(select(1))
+        checks["database"] = True
+    except Exception:
+        logger.exception("Preflight database check failed")
+    try:
+        Path(settings.uploads_dir).mkdir(parents=True, exist_ok=True)
+        checks["uploads"] = True
+    except OSError:
+        logger.exception("Preflight upload storage check failed")
+    if not all(checks.values()):
+        raise HTTPException(503, detail={"message": "A required service is unavailable.", "checks": checks})
+    return {"ok": True, "checks": checks}
 
 
 @api.get("/profiles", response_model=list[ProfileOut])
@@ -102,7 +129,23 @@ def me(user: User):
     return {"username": user}
 
 
-def build_query(status_filter: str, q: str | None):
+def build_query(
+    status_filter: str,
+    q: str | None,
+    *,
+    customer: str | None = None,
+    product: str | None = None,
+    product_size: str | None = None,
+    order_type: Literal["new", "adjustment"] | None = None,
+    quantity_min: int | None = None,
+    quantity_max: int | None = None,
+    order_date_from: date | None = None,
+    order_date_to: date | None = None,
+    eta_from: date | None = None,
+    eta_to: date | None = None,
+    sort_by: SortField = "default",
+    sort_direction: SortDirection = "asc",
+):
     today = today_local()
     stmt = select(Order)
     if status_filter == "pending":
@@ -120,16 +163,57 @@ def build_query(status_filter: str, q: str | None):
             or_(
                 Order.customer_name.ilike(like),
                 Order.product_name.ilike(like),
+                Order.order_code.ilike(like),
                 Order.product_size.ilike(like),
+                Order.order_type.ilike(like),
                 Order.details.ilike(like),
             )
         )
 
+    def add_text_filter(column, value: str | None):
+        nonlocal stmt
+        if value and value.strip():
+            stmt = stmt.where(column.ilike(f"%{value.strip()}%"))
+
+    add_text_filter(Order.customer_name, customer)
+    add_text_filter(Order.product_name, product)
+    add_text_filter(Order.product_size, product_size)
+    if order_type:
+        stmt = stmt.where(Order.order_type == order_type)
+    if quantity_min is not None:
+        stmt = stmt.where(Order.quantity >= quantity_min)
+    if quantity_max is not None:
+        stmt = stmt.where(Order.quantity <= quantity_max)
+    if order_date_from:
+        stmt = stmt.where(Order.order_date >= order_date_from)
+    if order_date_to:
+        stmt = stmt.where(Order.order_date <= order_date_to)
+    if eta_from:
+        stmt = stmt.where(Order.eta >= eta_from)
+    if eta_to:
+        stmt = stmt.where(Order.eta <= eta_to)
+
+    if sort_by != "default":
+        columns = {
+            "customer_name": Order.customer_name,
+            "product_name": Order.product_name,
+            "product_size": Order.product_size,
+            "quantity": Order.quantity,
+            "priority": Order.priority,
+            "order_type": Order.order_type,
+            "order_date": Order.order_date,
+            "eta": Order.eta,
+        }
+        column = columns[sort_by]
+        direction = column.desc() if sort_direction == "desc" else column.asc()
+        if sort_by == "eta":
+            return stmt.order_by(case((Order.eta.is_(None), 1), else_=0).asc(), direction, Order.id.desc())
+        return stmt.order_by(direction, Order.id.desc())
+
     if status_filter == "finished":
         return stmt.order_by(Order.finished_at.desc(), Order.id.desc())
-    # Pending first, then soonest ETA first (orders without an ETA go last), newest on ties.
-    no_eta_last = case((Order.eta.is_(None), 1), else_=0)
-    return stmt.order_by(Order.finished.asc(), no_eta_last.asc(), Order.eta.asc(), Order.id.desc())
+    # The default is newest-first so each month forms one Explorer-style group in the table.
+    return stmt.order_by(Order.finished.asc(), Order.order_date.desc(), Order.id.desc())
 
 
 @api.get("/orders", response_model=list[OrderOut])
@@ -141,6 +225,49 @@ def list_orders(
     limit: Annotated[int, Query(ge=1, le=1000)] = 300,
 ):
     return db.scalars(build_query(status_filter, q).limit(limit)).all()
+
+
+@api.get("/orders/page", response_model=OrdersPage)
+def list_orders_page(
+    _: User,
+    db: Db,
+    status_filter: Annotated[StatusFilter, Query(alias="status")] = "pending",
+    q: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+    customer: str | None = None,
+    product: str | None = None,
+    product_size: str | None = None,
+    order_type: Literal["new", "adjustment"] | None = None,
+    quantity_min: Annotated[int | None, Query(ge=1)] = None,
+    quantity_max: Annotated[int | None, Query(ge=1)] = None,
+    order_date_from: date | None = None,
+    order_date_to: date | None = None,
+    eta_from: date | None = None,
+    eta_to: date | None = None,
+    sort_by: SortField = "default",
+    sort_direction: SortDirection = "asc",
+):
+    """Paginated order list for the dashboard; /orders remains available for integrations."""
+    statement = build_query(
+        status_filter,
+        q,
+        customer=customer,
+        product=product,
+        product_size=product_size,
+        order_type=order_type,
+        quantity_min=quantity_min,
+        quantity_max=quantity_max,
+        order_date_from=order_date_from,
+        order_date_to=order_date_to,
+        eta_from=eta_from,
+        eta_to=eta_to,
+        sort_by=sort_by,
+        sort_direction=sort_direction,
+    )
+    total = db.scalar(select(func.count()).select_from(statement.order_by(None).subquery())) or 0
+    items = db.scalars(statement.offset((page - 1) * page_size).limit(page_size)).all()
+    return OrdersPage(items=items, total=total, page=page, page_size=page_size)
 
 
 @api.get("/orders/export")
@@ -168,6 +295,51 @@ def create_order(body: OrderCreate, user: User, db: Db):
     return order
 
 
+@api.post("/orders/bulk", response_model=list[OrderOut], status_code=201)
+def create_orders_bulk(body: BulkOrderCreate, user: User, db: Db):
+    """Save a batch atomically: either every entry is saved or none are."""
+    orders = [Order(**item.model_dump(), created_by=user) for item in body.orders]
+    try:
+        db.add_all(orders)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Bulk order save failed", extra={"order_count": len(orders), "user": user})
+        raise HTTPException(500, "Could not save the order batch. Nothing was saved.")
+    for order in orders:
+        db.refresh(order)
+    return orders
+
+
+@api.post("/orders/{order_id}/attachments", response_model=OrderOut)
+async def upload_attachment(order_id: int, _: User, db: Db, file: UploadFile = File(...)):
+    order = db.get(Order, order_id)
+    if not order:
+        raise HTTPException(404, "Order not found")
+    if file.content_type not in IMAGE_TYPES:
+        raise HTTPException(415, "Upload a JPG, PNG, WebP, or GIF image.")
+    contents = await file.read(MAX_IMAGE_BYTES + 1)
+    if not contents or len(contents) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Images must be between 1 byte and 10 MB.")
+    suffix = Path(file.filename or "image").suffix.lower()
+    if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
+        suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}[file.content_type]
+    stored_name = f"{uuid4().hex}{suffix}"
+    target = Path(settings.uploads_dir) / stored_name
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(contents)
+        db.add(OrderAttachment(order_id=order.id, original_name=Path(file.filename or "image").name, stored_name=stored_name, content_type=file.content_type, size=len(contents)))
+        db.commit()
+        db.refresh(order)
+    except Exception:
+        db.rollback()
+        target.unlink(missing_ok=True)
+        logger.exception("Order image upload failed", extra={"order_id": order_id})
+        raise HTTPException(500, "Could not store the reference image.")
+    return order
+
+
 @api.patch("/orders/{order_id}", response_model=OrderOut)
 def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
     order = db.get(Order, order_id)
@@ -185,11 +357,38 @@ def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
     return order
 
 
+def archived_copy(order: Order, user: str) -> DeletedOrder:
+    return DeletedOrder(
+        original_order_id=order.id,
+        order_date=order.order_date,
+        customer_name=order.customer_name,
+        product_name=order.product_name,
+        order_code=order.order_code,
+        product_size=order.product_size,
+        price=order.price,
+        uv=order.uv,
+        order_type=order.order_type,
+        adjustment_kind=order.adjustment_kind,
+        priority=order.priority,
+        color=order.color,
+        quantity=order.quantity,
+        eta=order.eta,
+        details=order.details,
+        finished=order.finished,
+        finished_at=order.finished_at,
+        created_by=order.created_by,
+        created_at=order.created_at,
+        updated_at=order.updated_at,
+        deleted_by=user,
+    )
+
+
 @api.delete("/orders/{order_id}", status_code=204)
-def delete_order(order_id: int, _: User, db: Db):
+def delete_order(order_id: int, user: User, db: Db):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "Order not found")
+    db.add(archived_copy(order, user))
     db.delete(order)
     db.commit()
     return Response(status_code=204)
@@ -215,6 +414,86 @@ def customers(_: User, db: Db):
     return result
 
 
+def order_values(db: Session, column, *, title_case: bool = False) -> list[str]:
+    rows = db.execute(
+        select(column).where(column != "").group_by(column).order_by(func.max(Order.id).desc()).limit(300)
+    ).all()
+    seen: set[str] = set()
+    result: list[str] = []
+    for (raw_value,) in rows:
+        value = to_title_case(raw_value) if title_case else raw_value.strip()
+        key = value.lower()
+        if key and key not in seen:
+            seen.add(key)
+            result.append(value)
+    return result
+
+
+@api.get("/products", response_model=list[str])
+def products(_: User, db: Db):
+    return order_values(db, Order.product_name, title_case=True)
+
+
+@api.get("/sizes", response_model=list[str])
+def sizes(_: User, db: Db):
+    return order_values(db, Order.product_size)
+
+
+@api.get("/trash", response_model=list[DeletedOrderOut])
+def list_trash(_: User, db: Db):
+    return db.scalars(select(DeletedOrder).order_by(DeletedOrder.deleted_at.desc(), DeletedOrder.id.desc())).all()
+
+
+@api.post("/trash/{trash_id}/restore", response_model=OrderOut)
+def restore_from_trash(trash_id: int, _: User, db: Db):
+    archived = db.get(DeletedOrder, trash_id)
+    if not archived:
+        raise HTTPException(404, "Deleted order not found")
+    order = Order(
+        order_date=archived.order_date,
+        customer_name=archived.customer_name,
+        product_name=archived.product_name,
+        order_code=archived.order_code,
+        product_size=archived.product_size,
+        price=archived.price,
+        uv=archived.uv,
+        order_type=archived.order_type,
+        adjustment_kind=archived.adjustment_kind,
+        priority=archived.priority,
+        color=archived.color,
+        quantity=archived.quantity,
+        eta=archived.eta,
+        details=archived.details,
+        finished=archived.finished,
+        finished_at=archived.finished_at,
+        created_by=archived.created_by,
+        created_at=archived.created_at,
+        updated_at=archived.updated_at,
+    )
+    db.add(order)
+    db.delete(archived)
+    db.commit()
+    db.refresh(order)
+    return order
+
+
+@api.delete("/trash/{trash_id}", status_code=204)
+def permanently_delete_trash(trash_id: int, _: User, db: Db):
+    archived = db.get(DeletedOrder, trash_id)
+    if not archived:
+        raise HTTPException(404, "Deleted order not found")
+    db.delete(archived)
+    db.commit()
+    return Response(status_code=204)
+
+
+@api.delete("/trash", status_code=204)
+def clear_trash(_: User, db: Db):
+    db.execute(delete(DeletedOrder))
+    db.commit()
+    return Response(status_code=204)
+
+
 @api.get("/stats", response_model=Stats)
 def stats(_: User, db: Db):
     today = today_local()
@@ -233,6 +512,7 @@ def stats(_: User, db: Db):
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)  # creates the tables on first run
+    apply_lightweight_migrations()
     if settings.users:
         with SessionLocal() as db:
             if not db.scalar(select(func.count()).select_from(Profile)):
@@ -243,7 +523,16 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Order tracker", lifespan=lifespan)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(_, exc: Exception):
+    logger.exception("Unhandled server error", exc_info=exc)
+    return JSONResponse(status_code=500, content={"detail": "An unexpected server error occurred. It has been logged."})
+
 app.include_router(api)
+Path(settings.uploads_dir).mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=settings.uploads_dir), name="uploads")
 
 if Path(settings.frontend_dist).is_dir():
     # Production: FastAPI also serves the built React app.
