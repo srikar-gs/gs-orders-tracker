@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { CircleHelp, Download, LogOut, MapPin, Phone, Search, SlidersHorizontal, Trash2 } from "lucide-react"
+import { ArrowDown, ArrowUp, CircleHelp, Download, LogOut, MapPin, Phone, Search, SlidersHorizontal, Trash2, X } from "lucide-react"
 import LoginPage from "@/components/LoginPage"
 import OrderForm from "@/components/OrderForm"
+import OrderDetailDialog from "@/components/OrderDetailDialog"
+import ExportDialog, { emptyExportCriteria } from "@/components/ExportDialog"
 import OrdersTable from "@/components/OrdersTable"
 import WalkthroughDialog from "@/components/WalkthroughDialog"
 import TrashDialog from "@/components/TrashDialog"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import ConfirmDialog from "@/components/ConfirmDialog"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { api, clearSession, getToken, getUsername } from "@/lib/api"
 
@@ -19,6 +20,8 @@ const FILTERS = [
   { id: "finished", label: "Finished" },
   { id: "all", label: "All" },
 ]
+const FILTER_STYLES = { pending: "bg-sky-600 hover:bg-sky-700", due_today: "bg-amber-500 text-slate-950 hover:bg-amber-400", overdue: "bg-rose-600 hover:bg-rose-700", finished: "bg-emerald-600 hover:bg-emerald-700", all: "bg-slate-800 hover:bg-slate-900" }
+const FILTER_LABELS = { customer: "Customer", product: "Product", product_size: "Size", order_type: "Type", priority: "Priority", color: "Colors", quantity_min: "Qty from", quantity_max: "Qty to", order_date_from: "Ordered from", order_date_to: "Ordered to", eta_from: "ETA from", eta_to: "ETA to" }
 const REFRESH_MS = 60_000 // refresh only visible dashboards to keep transfer usage low
 const PAGE_SIZE = 10
 const WALKTHROUGH_RETURN_MS = 1000 * 60 * 60 * 24 * 30
@@ -38,6 +41,8 @@ function emptyTableFilters() {
     product: "",
     product_size: "",
     order_type: "",
+    priority: "",
+    color: "",
     quantity_min: "",
     quantity_max: "",
     order_date_from: "",
@@ -91,7 +96,17 @@ function Dashboard({ user, onLogout }) {
   const [trashItems, setTrashItems] = useState([])
   const [trashLoading, setTrashLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportCriteria, setExportCriteria] = useState(emptyExportCriteria)
+  const [notice, setNotice] = useState("")
+  const [statusBusy, setStatusBusy] = useState(null)
   const latest = useRef(0)
+
+  useEffect(() => {
+    if (!notice) return undefined
+    const timer = window.setTimeout(() => setNotice(""), notice.includes("could not upload") ? 10000 : 5000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
 
   const load = useCallback(async () => {
     const id = ++latest.current // ignore answers that arrive after a newer request
@@ -163,28 +178,58 @@ function Dashboard({ user, onLogout }) {
     api.preflight().then(() => setPreflightError("")).catch((err) => setPreflightError(err.message))
   }, [])
 
-  async function createOrder(entries) {
+  async function createOrder(entries, onUploadProgress) {
     const created = entries.length === 1 ? [await api.createOrder(entries[0].payload)] : await api.createOrdersBulk(entries.map((entry) => entry.payload))
-    await Promise.all(created.flatMap((order, index) => entries[index].images.map((file) => api.uploadAttachment(order.id, file))))
+    const files = created.flatMap((order, index) => entries[index].images.map((file) => ({ order, file })))
+    const failedUploads = []
+    for (let index = 0; index < files.length; index++) {
+      const { order, file } = files[index]
+      onUploadProgress?.({ current: index + 1, total: files.length, name: file.name, percent: 0 })
+      try {
+        await api.uploadAttachment(order.id, file, (percent) => onUploadProgress?.({ current: index + 1, total: files.length, name: file.name, percent }))
+      } catch {
+        failedUploads.push(file.name)
+      }
+    }
     loadSuggestions()
     if (filter === "finished") setFilter("pending") // the new order would be invisible there
     else await load()
+    setNotice(`${created.length} order${created.length === 1 ? "" : "s"} saved${failedUploads.length ? `; ${failedUploads.join(", ")} could not upload. Open the order to retry.` : " successfully."}`)
   }
 
-  async function saveEdit(entry) {
+  async function saveEdit(entry, onUploadProgress) {
     await api.updateOrder(editing.id, entry.payload)
-    await Promise.all(entry.images.map((file) => api.uploadAttachment(editing.id, file)))
+    const failedUploads = []
+    for (let index = 0; index < entry.images.length; index++) {
+      const file = entry.images[index]
+      onUploadProgress?.({ current: index + 1, total: entry.images.length, name: file.name, percent: 0 })
+      try {
+        await api.uploadAttachment(editing.id, file, (percent) => onUploadProgress?.({ current: index + 1, total: entry.images.length, name: file.name, percent }))
+      } catch {
+        failedUploads.push(file.name)
+      }
+    }
     setEditing(null)
     loadSuggestions()
     await load()
+    setNotice(failedUploads.length ? `Order saved; ${failedUploads.join(", ")} could not upload. Open the order to retry.` : "Order changes saved.")
   }
 
   async function toggleFinished(order) {
+    if (statusBusy === order.id) return
+    setStatusBusy(order.id)
+    setOrders((items) => items.map((item) => item.id === order.id ? { ...item, finished: !order.finished, updating: true } : item))
     try {
-      await api.updateOrder(order.id, { finished: !order.finished })
+      const updated = await api.updateOrder(order.id, { finished: !order.finished })
+      setOrders((items) => items.map((item) => item.id === updated.id ? updated : item))
+      if (editing?.id === updated.id) setEditing(updated)
+      setNotice(updated.finished ? "Order marked as Done." : "Order reopened.")
       await load()
     } catch (err) {
+      setOrders((items) => items.map((item) => item.id === order.id ? order : item))
       setError(err.message)
+    } finally {
+      setStatusBusy(null)
     }
   }
 
@@ -193,6 +238,7 @@ function Dashboard({ user, onLogout }) {
     try {
       await api.deleteOrder(orderToDelete.id)
       setOrderToDelete(null)
+      if (editing?.id === orderToDelete.id) setEditing(null)
       if (trashOpen) loadTrash()
       await load()
     } catch (err) {
@@ -200,12 +246,17 @@ function Dashboard({ user, onLogout }) {
     }
   }
 
-  async function exportExcel() {
+  function openExport() {
+    setExportCriteria({ ...emptyExportCriteria(), ...filters, status: filter, q: search.trim() })
+    setExportOpen(true)
+  }
+
+  async function exportExcel(criteria) {
     setExporting(true)
     try {
-      await api.exportExcel({ status: filter, q })
-    } catch (err) {
-      setError(err.message)
+      await api.exportExcel(criteria)
+      setExportOpen(false)
+      setNotice("Excel export is ready.")
     } finally {
       setExporting(false)
     }
@@ -257,14 +308,9 @@ function Dashboard({ user, onLogout }) {
     setPage(1)
   }
 
-  function sortOrders(field) {
-    setPage(1)
-    if (sortBy === field) {
-      setSortDirection((direction) => (direction === "asc" ? "desc" : "asc"))
-    } else {
-      setSortBy(field)
-      setSortDirection("asc")
-    }
+  function removeFilter(key) {
+    setFilters((current) => ({ ...current, [key]: "" }))
+    setFilterDraft((current) => ({ ...current, [key]: "" }))
   }
 
   const activeFilterCount = Object.values(filters).filter(Boolean).length
@@ -281,28 +327,32 @@ function Dashboard({ user, onLogout }) {
 
   return (
     <div className="min-h-dvh">
-      <header className="border-b bg-gradient-to-r from-sky-50 via-card to-amber-50">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3">
-          <div>
-            <h1 className="text-lg leading-tight font-semibold">GS Orders</h1>
-            <p className="text-xs text-muted-foreground">Signed in as {user}</p>
+      <header className="border-b border-sky-800 bg-gradient-to-r from-slate-950 via-[#123760] to-[#17648e] text-white shadow-lg shadow-sky-950/10">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-4 sm:py-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <img src="/gs-logo.jpg" alt="Graphic Solutions logo" className="size-12 shrink-0 rounded-xl bg-white p-1 object-contain shadow-md ring-1 ring-white/30 sm:size-16" />
+            <div>
+              <h1 className="text-lg leading-tight font-bold tracking-tight sm:text-2xl">Graphic Solutions</h1>
+              <p className="mt-0.5 text-[11px] font-semibold tracking-[0.2em] text-cyan-200 uppercase">Worklist</p>
+              <p className="mt-1 text-[11px] text-sky-100/75">Signed in as {user}</p>
+            </div>
           </div>
           <div className="hidden min-w-0 flex-1 justify-center lg:flex">
-            <div className="max-w-md text-center text-[11px] leading-relaxed text-muted-foreground"><p className="inline"><MapPin className="mr-1 inline size-3" />Srinivas Gadiraju, 43-105-06, C/O M.V. Ramarao, P&amp;T Colony, Ajith Singh Nagar, Vijayawada – 520015</p><p className="ml-3 inline whitespace-nowrap"><Phone className="mr-1 inline size-3" />+91 9849086887</p></div>
+            <div className="max-w-md text-left text-[11px] leading-relaxed text-sky-100/80"><p><MapPin className="mr-1 inline size-3 text-cyan-300" />Srinivas Gadiraju, 43-105-06, C/O M.V. Ramarao, P&amp;T Colony, Ajith Singh Nagar, Vijayawada – 520015</p><p className="mt-0.5 whitespace-nowrap"><Phone className="mr-1 inline size-3 text-cyan-300" />+91 9849086887</p></div>
           </div>
-          <div data-tour="top-actions" className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" onClick={() => setWalkthroughOpen(true)} aria-label="Open walkthrough">
+          <div data-tour="top-actions" className="ml-auto flex items-center gap-1">
+            <Button variant="ghost" size="sm" className="text-white hover:bg-white/15 hover:text-white" onClick={() => setWalkthroughOpen(true)} aria-label="Open walkthrough">
               <CircleHelp />
               <span className="hidden sm:inline">Guide</span>
             </Button>
-            <Button variant="ghost" size="sm" onClick={openTrash} aria-label="Open trash">
+            <Button variant="ghost" size="sm" className="text-white hover:bg-white/15 hover:text-white" onClick={openTrash} aria-label="Open trash">
               <Trash2 />
             </Button>
-            <Button variant="outline" size="sm" onClick={exportExcel} disabled={exporting} aria-label="Export to Excel">
+            <Button variant="outline" size="sm" className="border-white/30 bg-white/10 text-white hover:bg-white/20 hover:text-white" onClick={openExport} aria-label="Export to Excel">
               <Download />
-              <span className="hidden sm:inline">{exporting ? "Exporting…" : "Export to Excel"}</span>
+              <span className="hidden sm:inline">Export Excel</span>
             </Button>
-            <Button variant="ghost" size="sm" onClick={signOut} aria-label="Switch profile">
+            <Button variant="ghost" size="sm" className="text-white hover:bg-white/15 hover:text-white" onClick={signOut} aria-label="Switch profile">
               <LogOut />
               <span className="hidden sm:inline">Switch profile</span>
             </Button>
@@ -311,23 +361,26 @@ function Dashboard({ user, onLogout }) {
       </header>
 
       <main className="mx-auto grid max-w-[1440px] gap-6 p-4 lg:grid-cols-[24rem_1fr] lg:items-start">
-        <Card data-tour="new-order" className="lg:sticky lg:top-4">
+        <Card data-tour="new-order" className="overflow-hidden border-t-4 border-t-cyan-500 bg-white/95 shadow-lg shadow-slate-900/5 lg:sticky lg:top-4">
           <CardHeader>
-            <CardTitle>New order</CardTitle>
+            <CardTitle className="text-xl">New order</CardTitle>
+            <p className="text-xs text-muted-foreground">Capture the details and add references.</p>
           </CardHeader>
           <CardContent>
             <OrderForm customers={customers} products={products} sizes={sizes} onSubmit={createOrder} />
           </CardContent>
         </Card>
 
-        <section data-tour="orders-list" className="min-w-0 rounded-xl border bg-card">
-          <div data-tour="filters-and-search" className="grid gap-3 border-b p-3 sm:p-4">
-            <div className="flex gap-1 overflow-x-auto">
+        <section data-tour="orders-list" className="min-w-0 overflow-hidden rounded-xl border border-sky-100 bg-card shadow-lg shadow-slate-900/5">
+          <div data-tour="filters-and-search" className="grid gap-3 border-b bg-gradient-to-b from-sky-50/80 to-white p-3 sm:p-4">
+            <div className="flex items-center justify-between gap-3"><div><h2 className="text-lg font-bold tracking-tight text-slate-900">Worklist</h2><p className="text-xs text-muted-foreground">Open an order to see every detail.</p></div>{pageInfo && <span className="rounded-full bg-sky-100 px-3 py-1 text-xs font-semibold text-sky-800">{pageInfo.total} matching</span>}</div>
+            <div className="flex gap-1.5 overflow-x-auto rounded-xl bg-white/80 p-1 ring-1 ring-sky-100">
               {FILTERS.map((f) => (
                 <Button
                   key={f.id}
                   size="sm"
                   variant={filter === f.id ? "default" : "ghost"}
+                  className={filter === f.id ? `shadow-sm ${FILTER_STYLES[f.id]}` : "text-slate-600 hover:bg-sky-50 hover:text-primary"}
                   aria-pressed={filter === f.id}
                   onClick={() => {
                     setFilter(f.id)
@@ -335,7 +388,7 @@ function Dashboard({ user, onLogout }) {
                   }}
                 >
                   {f.label}
-                  {f.count && stats && <span className="tabular-nums opacity-70">{f.count(stats)}</span>}
+                  {f.count && stats && <span className="rounded-full bg-current/10 px-1.5 tabular-nums">{f.count(stats)}</span>}
                 </Button>
               ))}
             </div>
@@ -350,11 +403,12 @@ function Dashboard({ user, onLogout }) {
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs text-muted-foreground">Select a column heading to sort the table.</p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2"><label htmlFor="orders-sort" className="shrink-0 text-xs font-semibold text-slate-700">Sort</label><select id="orders-sort" value={sortBy} onChange={(event) => { setSortBy(event.target.value); setSortDirection("asc") }} className="h-9 min-w-0 max-w-40 rounded-lg border bg-white px-2 text-xs"><option value="default">Newest first</option><option value="order_date">Order date</option><option value="customer_name">Customer</option><option value="product_name">Product</option><option value="product_size">Size</option><option value="quantity">Quantity</option><option value="priority">Priority</option><option value="order_type">Type</option><option value="eta">ETA</option></select><Button size="icon" variant="outline" className="size-9" disabled={sortBy === "default"} aria-label={sortDirection === "asc" ? "Sort descending" : "Sort ascending"} title={sortDirection === "asc" ? "Ascending; click for descending" : "Descending; click for ascending"} onClick={() => setSortDirection((direction) => direction === "asc" ? "desc" : "asc")}>{sortDirection === "asc" ? <ArrowUp /> : <ArrowDown />}</Button></div>
               <Button
                 size="sm"
                 variant={filtersOpen || activeFilterCount ? "secondary" : "outline"}
+                className="rounded-lg"
                 onClick={() => setFiltersOpen((open) => !open)}
                 aria-expanded={filtersOpen}
               >
@@ -364,7 +418,8 @@ function Dashboard({ user, onLogout }) {
             </div>
 
             {filtersOpen && (
-              <form onSubmit={applyFilters} className="grid gap-4 rounded-lg border bg-muted/30 p-3 sm:p-4">
+              <form onSubmit={applyFilters} className="grid gap-4 rounded-xl border border-sky-200 bg-sky-50/70 p-3 shadow-inner sm:p-4">
+                <div><h3 className="text-sm font-semibold text-slate-800">Narrow the worklist</h3><p className="mt-0.5 text-xs text-muted-foreground">Combine any fields, then apply them to the list.</p></div>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   <FilterField label="Customer">
                     <Input value={filterDraft.customer} onChange={(e) => setFilterDraft((v) => ({ ...v, customer: e.target.value }))} placeholder="Any customer" />
@@ -386,31 +441,38 @@ function Dashboard({ user, onLogout }) {
                       <option value="adjustment">Adjustment</option>
                     </select>
                   </FilterField>
+                  <FilterField label="Priority">
+                    <select value={filterDraft.priority} onChange={(e) => setFilterDraft((v) => ({ ...v, priority: e.target.value }))} className="h-9 w-full rounded-md border bg-card px-3 text-sm"><option value="">All priorities</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+                  </FilterField>
+                  <FilterField label="Print colors">
+                    <select value={filterDraft.color} onChange={(e) => setFilterDraft((v) => ({ ...v, color: e.target.value }))} className="h-9 w-full rounded-md border bg-card px-3 text-sm"><option value="">All colors</option><option value="1 Col">1 Col</option><option value="2 Col">2 Col</option><option value="4 Col">4 Col</option></select>
+                  </FilterField>
                   <FilterField label="Quantity from">
-                    <Input type="number" min="1" inputMode="numeric" value={filterDraft.quantity_min} onChange={(e) => setFilterDraft((v) => ({ ...v, quantity_min: e.target.value }))} />
+                    <Input type="number" min="1" max={filterDraft.quantity_max || undefined} inputMode="numeric" value={filterDraft.quantity_min} onChange={(e) => setFilterDraft((v) => ({ ...v, quantity_min: e.target.value }))} />
                   </FilterField>
                   <FilterField label="Quantity to">
-                    <Input type="number" min="1" inputMode="numeric" value={filterDraft.quantity_max} onChange={(e) => setFilterDraft((v) => ({ ...v, quantity_max: e.target.value }))} />
+                    <Input type="number" min={filterDraft.quantity_min || "1"} inputMode="numeric" value={filterDraft.quantity_max} onChange={(e) => setFilterDraft((v) => ({ ...v, quantity_max: e.target.value }))} />
                   </FilterField>
                   <FilterField label="Order date from">
-                    <Input type="date" value={filterDraft.order_date_from} onChange={(e) => setFilterDraft((v) => ({ ...v, order_date_from: e.target.value }))} />
+                    <Input type="date" max={filterDraft.order_date_to || undefined} value={filterDraft.order_date_from} onChange={(e) => setFilterDraft((v) => ({ ...v, order_date_from: e.target.value }))} />
                   </FilterField>
                   <FilterField label="Order date to">
-                    <Input type="date" value={filterDraft.order_date_to} onChange={(e) => setFilterDraft((v) => ({ ...v, order_date_to: e.target.value }))} />
+                    <Input type="date" min={filterDraft.order_date_from || undefined} value={filterDraft.order_date_to} onChange={(e) => setFilterDraft((v) => ({ ...v, order_date_to: e.target.value }))} />
                   </FilterField>
                   <FilterField label="ETA from">
-                    <Input type="date" value={filterDraft.eta_from} onChange={(e) => setFilterDraft((v) => ({ ...v, eta_from: e.target.value }))} />
+                    <Input type="date" max={filterDraft.eta_to || undefined} value={filterDraft.eta_from} onChange={(e) => setFilterDraft((v) => ({ ...v, eta_from: e.target.value }))} />
                   </FilterField>
                   <FilterField label="ETA to">
-                    <Input type="date" value={filterDraft.eta_to} onChange={(e) => setFilterDraft((v) => ({ ...v, eta_to: e.target.value }))} />
+                    <Input type="date" min={filterDraft.eta_from || undefined} value={filterDraft.eta_to} onChange={(e) => setFilterDraft((v) => ({ ...v, eta_to: e.target.value }))} />
                   </FilterField>
                 </div>
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button type="button" variant="ghost" onClick={clearFilters}>Clear</Button>
-                  <Button type="submit">Apply filters</Button>
+                  <Button type="submit">Show matching orders</Button>
                 </div>
               </form>
             )}
+            {activeFilterCount > 0 && <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-xs font-semibold text-slate-600">Active:</span>{Object.entries(filters).filter(([, value]) => value !== "").map(([key, value]) => <button key={key} type="button" onClick={() => removeFilter(key)} aria-label={`Remove ${FILTER_LABELS[key]} filter`} className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-1 text-xs text-sky-800 transition-colors hover:bg-sky-100">{FILTER_LABELS[key]}: {value}<X className="size-3" /></button>)}</div>}
           </div>
 
           {error && (
@@ -428,11 +490,8 @@ function Dashboard({ user, onLogout }) {
             searching={q !== ""}
             loading={loading}
             onToggle={toggleFinished}
-            onEdit={setEditing}
+            onPreview={setEditing}
             onDelete={setOrderToDelete}
-            sortBy={sortBy}
-            sortDirection={sortDirection}
-            onSort={sortOrders}
             page={page}
             pageSize={PAGE_SIZE}
           />
@@ -463,17 +522,18 @@ function Dashboard({ user, onLogout }) {
         </section>
       </main>
 
-      <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Edit order</DialogTitle>
-            <DialogDescription>Change anything, then save.</DialogDescription>
-          </DialogHeader>
-          {editing && (
-            <OrderForm key={editing.id} initial={editing} customers={customers} products={products} sizes={sizes} onSubmit={saveEdit} submitLabel="Save changes" />
-          )}
-        </DialogContent>
-      </Dialog>
+      <OrderDetailDialog
+        order={editing}
+        open={editing !== null}
+        onOpenChange={(open) => !open && setEditing(null)}
+        customers={customers}
+        products={products}
+        sizes={sizes}
+        onSave={saveEdit}
+        onDelete={(order) => { setEditing(null); setOrderToDelete(order) }}
+      />
+      <ExportDialog open={exportOpen} onOpenChange={setExportOpen} values={exportCriteria} onChange={setExportCriteria} customers={customers} onExport={exportExcel} busy={exporting} />
+      {notice && <div className={`fixed right-4 bottom-4 z-[110] flex max-w-[calc(100%-2rem)] items-center gap-2 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg ${notice.includes("could not upload") ? "border-amber-200 bg-amber-50 text-amber-950" : "border-emerald-200 bg-emerald-50 text-emerald-900"}`} role="status"><span className={`inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs text-white ${notice.includes("could not upload") ? "bg-amber-600" : "bg-emerald-600"}`}>{notice.includes("could not upload") ? "!" : "✓"}</span><span className="break-words">{notice}</span><button type="button" aria-label="Dismiss notification" className="ml-1 text-current/70 hover:text-current" onClick={() => setNotice("")}>×</button></div>}
 
       <ConfirmDialog
         open={orderToDelete !== null}

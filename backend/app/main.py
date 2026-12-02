@@ -29,7 +29,19 @@ SortDirection = Literal["asc", "desc"]
 bearer = HTTPBearer(auto_error=False)
 logger = logging.getLogger("order_tracker")
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+FILE_TYPES = IMAGE_TYPES | {
+    "application/pdf",
+    "text/plain",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+FILE_SUFFIXES = {
+    "application/pdf": ".pdf",
+    "text/plain": ".txt",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+}
+MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 
 
 def current_user(
@@ -139,9 +151,12 @@ def build_query(
     q: str | None,
     *,
     customer: str | None = None,
+    customer_exact: bool = False,
     product: str | None = None,
     product_size: str | None = None,
     order_type: Literal["new", "adjustment"] | None = None,
+    priority: Literal["low", "medium", "high"] | None = None,
+    color: Literal["1 Col", "2 Col", "4 Col"] | None = None,
     quantity_min: int | None = None,
     quantity_max: int | None = None,
     order_date_from: date | None = None,
@@ -180,11 +195,18 @@ def build_query(
         if value and value.strip():
             stmt = stmt.where(column.ilike(f"%{value.strip()}%"))
 
-    add_text_filter(Order.customer_name, customer)
+    if customer_exact and customer and customer.strip():
+        stmt = stmt.where(func.lower(Order.customer_name) == customer.strip().lower())
+    else:
+        add_text_filter(Order.customer_name, customer)
     add_text_filter(Order.product_name, product)
     add_text_filter(Order.product_size, product_size)
     if order_type:
         stmt = stmt.where(Order.order_type == order_type)
+    if priority:
+        stmt = stmt.where(Order.priority == priority)
+    if color:
+        stmt = stmt.where(Order.color == color)
     if quantity_min is not None:
         stmt = stmt.where(Order.quantity >= quantity_min)
     if quantity_max is not None:
@@ -244,6 +266,8 @@ def list_orders_page(
     product: str | None = None,
     product_size: str | None = None,
     order_type: Literal["new", "adjustment"] | None = None,
+    priority: Literal["low", "medium", "high"] | None = None,
+    color: Literal["1 Col", "2 Col", "4 Col"] | None = None,
     quantity_min: Annotated[int | None, Query(ge=1)] = None,
     quantity_max: Annotated[int | None, Query(ge=1)] = None,
     order_date_from: date | None = None,
@@ -261,6 +285,8 @@ def list_orders_page(
         product=product,
         product_size=product_size,
         order_type=order_type,
+        priority=priority,
+        color=color,
         quantity_min=quantity_min,
         quantity_max=quantity_max,
         order_date_from=order_date_from,
@@ -281,13 +307,32 @@ def export_orders(
     db: Db,
     status_filter: Annotated[StatusFilter, Query(alias="status")] = "all",
     q: str | None = None,
+    customer: str | None = None,
+    customer_exact: bool = False,
+    product: str | None = None,
+    product_size: str | None = None,
+    order_type: Literal["new", "adjustment"] | None = None,
+    priority: Literal["low", "medium", "high"] | None = None,
+    color: Literal["1 Col", "2 Col", "4 Col"] | None = None,
+    quantity_min: Annotated[int | None, Query(ge=1)] = None,
+    quantity_max: Annotated[int | None, Query(ge=1)] = None,
+    order_date_from: date | None = None,
+    order_date_to: date | None = None,
+    eta_from: date | None = None,
+    eta_to: date | None = None,
 ):
-    rows = db.scalars(build_query(status_filter, q)).all()
+    rows = db.scalars(build_query(
+        status_filter, q, customer=customer, customer_exact=customer_exact, product=product,
+        product_size=product_size, order_type=order_type, priority=priority,
+        color=color, quantity_min=quantity_min, quantity_max=quantity_max,
+        order_date_from=order_date_from, order_date_to=order_date_to,
+        eta_from=eta_from, eta_to=eta_to,
+    )).all()
     filename = f"orders-{today_local().isoformat()}.xlsx"
     return Response(
         content=build_workbook(rows),
         media_type=XLSX,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "X-Order-Count": str(len(rows))},
     )
 
 
@@ -321,30 +366,39 @@ async def upload_attachment(order_id: int, _: User, db: Db, file: UploadFile = F
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "Order not found")
-    if file.content_type not in IMAGE_TYPES:
-        raise HTTPException(415, "Upload a JPG, PNG, WebP, or GIF image.")
-    contents = await file.read(MAX_IMAGE_BYTES + 1)
-    if not contents or len(contents) > MAX_IMAGE_BYTES:
-        raise HTTPException(413, "Images must be between 1 byte and 10 MB.")
-    try:
-        thumbnail_contents = make_webp_thumbnail(contents)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    suffix = Path(file.filename or "image").suffix.lower()
-    if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
+    if file.content_type not in FILE_TYPES:
+        raise HTTPException(415, "Upload an image, PDF, text, Word, or Excel file.")
+    contents = await file.read(MAX_ATTACHMENT_BYTES + 1)
+    if not contents or len(contents) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(413, "Files must be between 1 byte and 15 MB.")
+    thumbnail_contents = None
+    if file.content_type in IMAGE_TYPES:
+        try:
+            thumbnail_contents = make_webp_thumbnail(contents)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    suffix = Path(file.filename or "attachment").suffix.lower()
+    expected_suffix = FILE_SUFFIXES.get(file.content_type)
+    if expected_suffix:
+        if suffix != expected_suffix:
+            raise HTTPException(415, "The file extension does not match its type.")
+    elif suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
         suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}[file.content_type]
     object_id = uuid4().hex
-    stored_name = f"images/{object_id}{suffix}"
-    thumbnail_name = f"thumbnails/{object_id}.webp"
+    stored_name = f"{'images' if thumbnail_contents else 'files'}/{object_id}{suffix}"
+    thumbnail_name = f"thumbnails/{object_id}.webp" if thumbnail_contents else ""
     try:
         upload_to_storage(stored_name, contents, file.content_type)
-        upload_to_storage(thumbnail_name, thumbnail_contents, "image/webp")
+        if thumbnail_contents:
+            upload_to_storage(thumbnail_name, thumbnail_contents, "image/webp")
         db.add(OrderAttachment(order_id=order.id, original_name=Path(file.filename or "image").name, stored_name=stored_name, thumbnail_name=thumbnail_name, content_type=file.content_type, size=len(contents)))
         db.commit()
         db.refresh(order)
     except Exception:
         db.rollback()
         for key in (stored_name, thumbnail_name):
+            if not key:
+                continue
             try:
                 delete_from_storage(key)
             except Exception:
@@ -360,8 +414,14 @@ def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
     if not order:
         raise HTTPException(404, "Order not found")
     changes = body.model_dump(exclude_unset=True)
+    width = changes.get("width_cm", order.width_cm)
+    height = changes.get("height_cm", order.height_cm)
+    if (width is None) != (height is None):
+        raise HTTPException(422, "Width and height must both be provided in centimetres.")
+    if "width_cm" in changes or "height_cm" in changes:
+        changes["product_size"] = f"{width:g} × {height:g} CM" if width is not None else ""
     for key, value in changes.items():
-        if value is None and key != "eta":  # only the ETA can be cleared
+        if value is None and key not in {"eta", "width_cm", "height_cm"}:
             continue
         setattr(order, key, value)
     if "finished" in changes and changes["finished"] is not None:
@@ -379,6 +439,8 @@ def archived_copy(order: Order, user: str) -> DeletedOrder:
         product_name=order.product_name,
         order_code=order.order_code,
         product_size=order.product_size,
+        width_cm=order.width_cm,
+        height_cm=order.height_cm,
         price=order.price,
         uv=order.uv,
         order_type=order.order_type,
@@ -469,6 +531,8 @@ def restore_from_trash(trash_id: int, _: User, db: Db):
         product_name=archived.product_name,
         order_code=archived.order_code,
         product_size=archived.product_size,
+        width_cm=archived.width_cm,
+        height_cm=archived.height_cm,
         price=archived.price,
         uv=archived.uv,
         order_type=archived.order_type,

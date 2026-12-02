@@ -28,6 +28,10 @@ class Order(Base):
     product_name: Mapped[str] = mapped_column(String(150), default="", index=True)
     order_code: Mapped[str] = mapped_column(String(100), default="", index=True)
     product_size: Mapped[str] = mapped_column(String(100), default="")
+    # product_size remains for existing records and quick search. New entries also retain
+    # their dimensions separately so they can be edited without parsing display text.
+    width_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Kept private for existing PostgreSQL installations that still require this legacy column.
     # It is always written as 0 and is no longer exposed by the API or UI.
     price: Mapped[float] = mapped_column(Float, default=0)
@@ -79,6 +83,10 @@ class OrderAttachment(Base):
         # Old uploads did not have thumbnails. Their full file remains usable.
         return public_url(self.thumbnail_name or self.stored_name)
 
+    @property
+    def is_image(self) -> bool:
+        return self.content_type.startswith("image/")
+
 
 class DeletedOrder(Base):
     """An order moved to Trash. Kept separate so the active orders table stays unchanged."""
@@ -92,6 +100,8 @@ class DeletedOrder(Base):
     product_name: Mapped[str] = mapped_column(String(150), default="")
     order_code: Mapped[str] = mapped_column(String(100), default="")
     product_size: Mapped[str] = mapped_column(String(100), default="")
+    width_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     price: Mapped[float] = mapped_column(Float, default=0)
     uv: Mapped[bool] = mapped_column(Boolean, default=False)
     order_type: Mapped[str] = mapped_column(String(20), default="new")

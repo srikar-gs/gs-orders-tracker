@@ -66,21 +66,28 @@ async function request(path, { method = "GET", body, raw = false } = {}) {
   return res.json()
 }
 
-async function uploadAttachment(orderId, file) {
+async function uploadAttachment(orderId, file, onProgress) {
   const token = getToken()
   const form = new FormData()
   form.append("file", file)
-  let res
-  try {
-    res = await fetch(`/api/orders/${orderId}/attachments`, { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form })
-  } catch {
-    throw new ApiError("Can't reach the server while uploading the image.", 0)
-  }
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new ApiError(describeError(data.detail, "Could not upload the image"), res.status)
-  }
-  return res.json()
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open("POST", `/api/orders/${orderId}/attachments`)
+    if (token) request.setRequestHeader("Authorization", `Bearer ${token}`)
+    request.upload.onprogress = (event) => { if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100)) }
+    request.onerror = () => reject(new ApiError("Can't reach the server while uploading the file.", 0))
+    request.onload = () => {
+      let data = {}
+      try { data = JSON.parse(request.responseText) } catch { /* response was not JSON */ }
+      if (request.status === 401 && token) {
+        clearSession()
+        window.dispatchEvent(new Event("auth:logout"))
+      }
+      if (request.status < 200 || request.status >= 300) reject(new ApiError(describeError(data.detail, "Could not upload the file"), request.status))
+      else { onProgress?.(100); resolve(data) }
+    }
+    request.send(form)
+  })
 }
 
 function downloadBlob(blob, filename) {
@@ -122,8 +129,13 @@ export const api = {
   preflight: () => request("/preflight"),
   updateOrder: (id, changes) => request(`/orders/${id}`, { method: "PATCH", body: changes }),
   deleteOrder: (id) => request(`/orders/${id}`, { method: "DELETE" }),
-  async exportExcel({ status, q }) {
-    const res = await request(`/orders/export?${new URLSearchParams({ status, q: q || "" })}`, { raw: true })
+  async exportExcel(criteria) {
+    const params = new URLSearchParams()
+    Object.entries(criteria).forEach(([key, value]) => {
+      if (value !== "" && value !== null && value !== undefined) params.set(key, String(value))
+    })
+    const res = await request(`/orders/export?${params}`, { raw: true })
+    if (res.headers.get("X-Order-Count") === "0") throw new ApiError("No orders match these export selections. Try a wider date range or fewer filters.", 0)
     const disposition = res.headers.get("Content-Disposition") || ""
     const filename = /filename="([^"]+)"/.exec(disposition)?.[1] || "orders.xlsx"
     downloadBlob(await res.blob(), filename)

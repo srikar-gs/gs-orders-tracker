@@ -47,12 +47,13 @@ def test_orders_require_login(client):
 
 
 def test_create_defaults_and_fields(client, auth):
-    order = make(client, auth, uv=True, order_type="adjustment", details="Gloss", order_code="JOB-024")
+    order = make(client, auth, uv=True, order_type="adjustment", details="Gloss", order_code="JOB-024", width_cm=60, height_cm=90)
     assert order["created_by"] == "Alice"
     assert order["order_date"] == today_local().isoformat()
     assert order["finished"] is False and order["eta"] is None
     assert order["uv"] is True and order["order_type"] == "adjustment"
     assert order["order_code"] == "JOB-024"
+    assert order["width_cm"] == 60 and order["height_cm"] == 90
 
 
 def test_create_validation(client, auth):
@@ -60,6 +61,7 @@ def test_create_validation(client, auth):
     assert client.post("/api/orders", json={"customer_name": "A", "quantity": 0}, headers=auth).status_code == 422
     assert client.post("/api/orders", json={"customer_name": "A", "priority": "urgent"}, headers=auth).status_code == 422
     assert client.post("/api/orders", json={"customer_name": "A", "order_type": "x"}, headers=auth).status_code == 422
+    assert client.post("/api/orders", json={"customer_name": "A", "width_cm": 12}, headers=auth).status_code == 422
 
 
 def test_customer_name_is_trimmed_and_title_cased(client, auth):
@@ -144,6 +146,19 @@ def test_patch_edit_and_clear_eta(client, auth):
     assert body["customer_name"] == "Ravi Traders"  # null never wipes required fields
 
 
+def test_dimensions_edit_and_trash_restore(client, auth):
+    order = make(client, auth, width_cm=60, height_cm=90)
+    assert order["product_size"] == "60 × 90 CM"
+    patched = client.patch(f"/api/orders/{order['id']}", json={"width_cm": 75}, headers=auth)
+    assert patched.status_code == 200
+    assert patched.json()["product_size"] == "75 × 90 CM"
+    assert client.delete(f"/api/orders/{order['id']}", headers=auth).status_code == 204
+    archived = client.get("/api/trash", headers=auth).json()[0]
+    assert (archived["width_cm"], archived["height_cm"]) == (75, 90)
+    restored = client.post(f"/api/trash/{archived['id']}/restore", headers=auth).json()
+    assert (restored["width_cm"], restored["height_cm"]) == (75, 90)
+
+
 def test_patch_and_delete_unknown_order(client, auth):
     assert client.patch("/api/orders/9999", json={"priority": "high"}, headers=auth).status_code == 404
     assert client.delete("/api/orders/9999", headers=auth).status_code == 404
@@ -205,8 +220,25 @@ def test_export_xlsx(client, auth):
     assert res.status_code == 200
     assert "spreadsheetml" in res.headers["content-type"]
     assert "attachment" in res.headers["content-disposition"]
+    assert res.headers["x-order-count"] == "1"
     ws = load_workbook(BytesIO(res.content)).active
     assert ws[2][2].value == "Export Me" and ws[2][3].value == "Flyers" and ws[2][8].value == "Yes"
+
+
+def test_export_filters_customer_date_and_priority(client, auth):
+    day = today_local()
+    make(client, auth, customer_name="Shirdi", priority="high", order_date=day.isoformat())
+    make(client, auth, customer_name="Shirdi Press", priority="high", order_date=day.isoformat())
+    make(client, auth, customer_name="Shirdi", priority="low", order_date=(day - timedelta(days=10)).isoformat())
+    response = client.get("/api/orders/export", params={
+        "status": "all", "customer": "Shirdi", "customer_exact": "true", "priority": "high",
+        "order_date_from": day.isoformat(), "order_date_to": day.isoformat(),
+    }, headers=auth)
+    assert response.status_code == 200
+    assert response.headers["x-order-count"] == "1"
+    sheet = load_workbook(BytesIO(response.content)).active
+    assert sheet.max_row == 2
+    assert sheet[2][2].value == "Shirdi"
 
 
 def test_attachment_upload_creates_a_webp_thumbnail(client, auth, monkeypatch):
@@ -233,6 +265,27 @@ def test_attachment_upload_creates_a_webp_thumbnail(client, auth, monkeypatch):
     with Image.open(BytesIO(uploaded[1][1])) as thumbnail:
         assert thumbnail.format == "WEBP"
         assert max(thumbnail.size) == 300
+
+
+def test_reference_file_upload_needs_no_thumbnail(client, auth, monkeypatch):
+    from app import main, storage
+
+    order = make(client, auth)
+    uploaded = []
+    monkeypatch.setattr(main, "upload_to_storage", lambda key, body, content_type: uploaded.append((key, body, content_type)))
+    monkeypatch.setattr(storage, "public_url", lambda key: f"https://uploads.example/{key}")
+
+    response = client.post(
+        f"/api/orders/{order['id']}/attachments",
+        headers=auth,
+        files={"file": ("instructions.pdf", b"%PDF-reference", "application/pdf")},
+    )
+
+    assert response.status_code == 200, response.text
+    attachment = response.json()["attachments"][0]
+    assert attachment["is_image"] is False
+    assert attachment["url"].startswith("https://uploads.example/files/")
+    assert len(uploaded) == 1 and uploaded[0][2] == "application/pdf"
 
 
 def test_bulk_orders_and_preflight(client, auth, monkeypatch):

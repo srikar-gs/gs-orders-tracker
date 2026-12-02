@@ -22,8 +22,8 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False
 def apply_lightweight_migrations():
     """Add safe columns for deployments that predate Alembic migrations."""
     additions = {
-        "orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''"},
-        "deleted_orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''"},
+        "orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''", "width_cm": "FLOAT", "height_cm": "FLOAT"},
+        "deleted_orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''", "width_cm": "FLOAT", "height_cm": "FLOAT"},
         "order_attachments": {"thumbnail_name": "VARCHAR(255) NOT NULL DEFAULT ''"},
     }
     with engine.begin() as connection:
