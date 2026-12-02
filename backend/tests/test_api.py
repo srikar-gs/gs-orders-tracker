@@ -3,6 +3,7 @@ from datetime import timedelta
 from io import BytesIO
 
 from openpyxl import load_workbook
+from PIL import Image
 
 from app.config import today_local
 
@@ -208,7 +209,37 @@ def test_export_xlsx(client, auth):
     assert ws[2][2].value == "Export Me" and ws[2][3].value == "Flyers" and ws[2][8].value == "Yes"
 
 
-def test_bulk_orders_and_preflight(client, auth):
+def test_attachment_upload_creates_a_webp_thumbnail(client, auth, monkeypatch):
+    from app import main, storage
+
+    order = make(client, auth)
+    uploaded = []
+    monkeypatch.setattr(main, "upload_to_storage", lambda key, body, content_type: uploaded.append((key, body, content_type)))
+    monkeypatch.setattr(storage, "public_url", lambda key: f"https://uploads.example/{key}")
+    image = BytesIO()
+    Image.new("RGB", (1200, 600), "navy").save(image, format="PNG")
+
+    response = client.post(
+        f"/api/orders/{order['id']}/attachments",
+        headers=auth,
+        files={"file": ("reference.png", image.getvalue(), "image/png")},
+    )
+
+    assert response.status_code == 200, response.text
+    attachment = response.json()["attachments"][0]
+    assert attachment["url"].startswith("https://uploads.example/images/")
+    assert attachment["thumbnail_url"].startswith("https://uploads.example/thumbnails/")
+    assert [item[2] for item in uploaded] == ["image/png", "image/webp"]
+    with Image.open(BytesIO(uploaded[1][1])) as thumbnail:
+        assert thumbnail.format == "WEBP"
+        assert max(thumbnail.size) == 300
+
+
+def test_bulk_orders_and_preflight(client, auth, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "storage_configured", lambda: True)
+    monkeypatch.setattr(main, "verify_bucket", lambda: None)
     payload = {"orders": [{"customer_name": "One", "priority": "high"}, {"customer_name": "Two", "color": "4 Col"}]}
     result = client.post("/api/orders/bulk", json=payload, headers=auth)
     assert result.status_code == 201 and [item["customer_name"] for item in result.json()] == ["One", "Two"]

@@ -1,5 +1,6 @@
-"""Neon Object Storage adapter. Files never live on the app server's disk."""
+"""Cloudflare R2 adapter. Files are served directly from its public bucket URL."""
 from functools import lru_cache
+from urllib.parse import quote
 
 import boto3
 
@@ -12,12 +13,13 @@ def configured() -> bool:
         and settings.object_storage_access_key
         and settings.object_storage_secret_key
         and settings.object_storage_bucket
+        and settings.public_uploads_url
     )
 
 
 def _require_configured() -> None:
     if not configured():
-        raise RuntimeError("Neon Object Storage is not configured.")
+        raise RuntimeError("Cloudflare R2 is not configured.")
 
 
 @lru_cache
@@ -43,6 +45,7 @@ def upload(key: str, body: bytes, content_type: str) -> None:
         Key=key,
         Body=body,
         ContentType=content_type,
+        CacheControl="public, max-age=31536000, immutable",
     )
 
 
@@ -51,10 +54,6 @@ def delete(key: str) -> None:
 
 
 def public_url(key: str) -> str:
-    """Create a short-lived object URL without relying on a public URL format."""
+    """Return a stable, cacheable public R2 URL; never proxy or presign image reads."""
     _require_configured()
-    return client().generate_presigned_url(
-        "get_object",
-        Params={"Bucket": settings.object_storage_bucket, "Key": key},
-        ExpiresIn=3600,
-    )
+    return f"{settings.public_uploads_url}/{quote(key, safe='/')}"

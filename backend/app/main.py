@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from .config import settings, today_local
 from .db import Base, SessionLocal, apply_lightweight_migrations, engine, get_db
 from .exporter import build_workbook
+from .images import make_webp_thumbnail
 from .models import DeletedOrder, Order, OrderAttachment, Profile
 from .schemas import BulkOrderCreate, DeletedOrderOut, LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, to_title_case
 from .security import make_token, read_token
@@ -69,7 +70,7 @@ def preflight(db: Db):
             verify_bucket()
             checks["object_storage"] = True
         else:
-            logger.error("Neon Object Storage is not configured")
+            logger.error("Cloudflare R2 is not configured")
     except Exception:
         logger.exception("Preflight object storage check failed")
     if not all(checks.values()):
@@ -325,23 +326,31 @@ async def upload_attachment(order_id: int, _: User, db: Db, file: UploadFile = F
     contents = await file.read(MAX_IMAGE_BYTES + 1)
     if not contents or len(contents) > MAX_IMAGE_BYTES:
         raise HTTPException(413, "Images must be between 1 byte and 10 MB.")
+    try:
+        thumbnail_contents = make_webp_thumbnail(contents)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     suffix = Path(file.filename or "image").suffix.lower()
     if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
         suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}[file.content_type]
-    stored_name = f"{uuid4().hex}{suffix}"
+    object_id = uuid4().hex
+    stored_name = f"images/{object_id}{suffix}"
+    thumbnail_name = f"thumbnails/{object_id}.webp"
     try:
         upload_to_storage(stored_name, contents, file.content_type)
-        db.add(OrderAttachment(order_id=order.id, original_name=Path(file.filename or "image").name, stored_name=stored_name, content_type=file.content_type, size=len(contents)))
+        upload_to_storage(thumbnail_name, thumbnail_contents, "image/webp")
+        db.add(OrderAttachment(order_id=order.id, original_name=Path(file.filename or "image").name, stored_name=stored_name, thumbnail_name=thumbnail_name, content_type=file.content_type, size=len(contents)))
         db.commit()
         db.refresh(order)
     except Exception:
         db.rollback()
-        try:
-            delete_from_storage(stored_name)
-        except Exception:
-            logger.exception("Could not clean up failed object storage upload", extra={"object_key": stored_name})
+        for key in (stored_name, thumbnail_name):
+            try:
+                delete_from_storage(key)
+            except Exception:
+                logger.exception("Could not clean up failed object storage upload", extra={"object_key": key})
         logger.exception("Order image upload failed", extra={"order_id": order_id})
-        raise HTTPException(503, "Could not store the reference image. Check Neon Object Storage settings.")
+        raise HTTPException(503, "Could not store the reference image. Check Cloudflare R2 settings.")
     return order
 
 

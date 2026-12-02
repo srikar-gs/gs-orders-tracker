@@ -3,6 +3,9 @@
 __pycache__/
 .pytest_cache/
 .venv/
+.test-venv/
+.verify-venv/
 node_modules/
 frontend/dist/
+server-local.*.log
 .neon

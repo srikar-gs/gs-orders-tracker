@@ -60,6 +60,7 @@ class OrderAttachment(Base):
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
     original_name: Mapped[str] = mapped_column(String(255))
     stored_name: Mapped[str] = mapped_column(String(255), unique=True)
+    thumbnail_name: Mapped[str] = mapped_column(String(255), default="")
     content_type: Mapped[str] = mapped_column(String(100))
     size: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -70,6 +71,13 @@ class OrderAttachment(Base):
         from .storage import public_url
 
         return public_url(self.stored_name)
+
+    @property
+    def thumbnail_url(self) -> str:
+        from .storage import public_url
+
+        # Old uploads did not have thumbnails. Their full file remains usable.
+        return public_url(self.thumbnail_name or self.stored_name)
 
 
 class DeletedOrder(Base):
