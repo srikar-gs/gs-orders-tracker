@@ -24,6 +24,7 @@ def apply_lightweight_migrations():
     additions = {
         "orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''"},
         "deleted_orders": {"order_code": "VARCHAR(100) NOT NULL DEFAULT ''", "adjustment_kind": "VARCHAR(40) NOT NULL DEFAULT ''", "priority": "VARCHAR(10) NOT NULL DEFAULT 'medium'", "color": "VARCHAR(10) NOT NULL DEFAULT ''"},
+        "order_attachments": {"thumbnail_name": "VARCHAR(255) NOT NULL DEFAULT ''"},
     }
     with engine.begin() as connection:
         inspector = inspect(connection)

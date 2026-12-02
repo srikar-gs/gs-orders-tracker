@@ -107,6 +107,7 @@ class AttachmentOut(BaseModel):
     content_type: str
     size: int
     url: str
+    thumbnail_url: str
 
 
 class OrderOut(BaseModel):

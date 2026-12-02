@@ -81,11 +81,12 @@ The database lives on Neon, so redeploys and restarts never lose orders.
 | `APP_ENV` | unset | `dev` allows the dev defaults above |
 | `APP_TIMEZONE` | `Asia/Kolkata` | decides what "due today" means |
 | `TOKEN_DAYS` | `30` | how long a login lasts |
-| `OBJECT_STORAGE_ENDPOINT` | none | Neon Object Storage S3 endpoint |
-| `OBJECT_STORAGE_ACCESS_KEY` | none | Neon Object Storage access key |
-| `OBJECT_STORAGE_SECRET_KEY` | none | Neon Object Storage secret key |
-| `OBJECT_STORAGE_BUCKET` | `uploads` | Neon public bucket name |
-| `OBJECT_STORAGE_REGION` | `us-east-1` | Region supplied by Neon |
+| `OBJECT_STORAGE_ENDPOINT` | none | Cloudflare R2 S3 endpoint |
+| `OBJECT_STORAGE_ACCESS_KEY` | none | R2 access key ID |
+| `OBJECT_STORAGE_SECRET_KEY` | none | R2 secret access key |
+| `OBJECT_STORAGE_BUCKET` | none | R2 bucket name |
+| `OBJECT_STORAGE_REGION` | `auto` | Set to `auto` for R2 |
+| `PUBLIC_UPLOADS_URL` | none | Public R2 bucket URL, for example `https://pub-xxxx.r2.dev` |
 
 ## Known limits (fine for 5-6 people, worth knowing)
 
@@ -93,14 +94,11 @@ The database lives on Neon, so redeploys and restarts never lose orders.
   [Alembic](https://alembic.sqlalchemy.org) migrations first.
 - Passwords live in the `USERS` environment variable, not in the database. Use long ones; there is no lockout after wrong guesses.
 - Orders are fetched in full (up to 300 per view); use search for older ones.
-- Reference images require Neon Object Storage. The application does not write uploads to its local disk.
+- Reference images require Cloudflare R2. The application does not write uploads to its local disk.
 
 ## Reference images
 
-The database contains image metadata and the related order ID; image files live in the Neon Object Storage bucket.
-Create a public-read `uploads` bucket in Neon, then copy the S3 endpoint, access key, secret key, region, and public bucket URL
-into the matching Render environment variables. Existing files still on a developer machine can be uploaded once with
-`python backend/scripts/migrate_local_uploads.py` after those settings are present.
-
-The included `neon.ts` declares this bucket for the Neon CLI. Run `npx neon@latest init` in the project, link it to the
-existing Neon project, then run `npx neon@latest deploy` to provision the bucket and receive the S3 credentials.
+The database contains image metadata and the related order ID; image files live in a public Cloudflare R2 bucket.
+Set the R2 S3 endpoint, access key, secret key, bucket, region (`auto`), and public bucket URL in the matching Render
+environment variables. Uploads receive one-year immutable caching, and a 300 px WebP thumbnail is generated for the
+dashboard. Full images load only after a user opens them.

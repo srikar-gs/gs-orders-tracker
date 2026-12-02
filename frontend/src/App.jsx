@@ -19,7 +19,7 @@ const FILTERS = [
   { id: "finished", label: "Finished" },
   { id: "all", label: "All" },
 ]
-const REFRESH_MS = 20_000 // everyone's screen picks up new orders within ~20 seconds
+const REFRESH_MS = 60_000 // refresh only visible dashboards to keep transfer usage low
 const PAGE_SIZE = 10
 const WALKTHROUGH_RETURN_MS = 1000 * 60 * 60 * 24 * 30
 
@@ -122,13 +122,27 @@ function Dashboard({ user, onLogout }) {
   }, [page, pageInfo])
 
   useEffect(() => {
-    load()
-    const timer = setInterval(load, REFRESH_MS)
-    const onVisible = () => document.visibilityState === "visible" && load()
-    document.addEventListener("visibilitychange", onVisible)
+    let timer
+    const stopPolling = () => {
+      if (timer) window.clearInterval(timer)
+      timer = undefined
+    }
+    const startPolling = () => {
+      if (document.visibilityState !== "visible" || timer) return
+      load()
+      timer = window.setInterval(() => {
+        if (document.visibilityState === "visible") load()
+      }, REFRESH_MS)
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") startPolling()
+      else stopPolling()
+    }
+    startPolling()
+    document.addEventListener("visibilitychange", onVisibilityChange)
     return () => {
-      clearInterval(timer)
-      document.removeEventListener("visibilitychange", onVisible)
+      stopPolling()
+      document.removeEventListener("visibilitychange", onVisibilityChange)
     }
   }, [load])
 
