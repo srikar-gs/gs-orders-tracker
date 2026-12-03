@@ -13,6 +13,11 @@ export function formatMoney(n) {
   return Number.isInteger(value) ? wholeRupees.format(value) : withPaise.format(value)
 }
 
+export function formatBoardSize({ board_width, board_height, board_unit }) {
+  if (board_width == null || board_height == null || !board_unit) return "-"
+  return `${board_width} x ${board_height} ${board_unit}`
+}
+
 export function formatDay(iso) {
   if (!iso) return "—"
   const [y, m, d] = iso.split("-").map(Number)

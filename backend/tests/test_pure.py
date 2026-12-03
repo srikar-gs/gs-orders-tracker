@@ -81,6 +81,26 @@ def test_excel_export_round_trip():
     assert row2[11] is None and row2[8] == "No" and row2[9] == "New" and row2[13] == "Yes"
 
 
+def test_board_size_migration_leaves_existing_rows_blank(monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    from app import db
+
+    engine = create_engine("sqlite://")
+    monkeypatch.setattr(db, "engine", engine)
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE orders (id INTEGER PRIMARY KEY)"))
+        connection.execute(text("CREATE TABLE deleted_orders (id INTEGER PRIMARY KEY)"))
+        connection.execute(text("INSERT INTO orders (id) VALUES (1)"))
+        connection.execute(text("INSERT INTO deleted_orders (id) VALUES (1)"))
+
+    db.apply_lightweight_migrations()
+    db.apply_lightweight_migrations()
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT board_width, board_height, board_unit FROM orders")).one() == (None, None, None)
+        assert connection.execute(text("SELECT board_width, board_height, board_unit FROM deleted_orders")).one() == (None, None, None)
+
+
 def test_oversized_image_is_rejected_before_decoding(monkeypatch):
     from unittest.mock import MagicMock
 

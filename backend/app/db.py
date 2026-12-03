@@ -28,6 +28,13 @@ def apply_lightweight_migrations():
     }
     additions["deleted_orders"]["attachment_metadata"] = "JSON"
     with engine.begin() as connection:
+        board_type = "TEXT" if connection.dialect.name == "sqlite" else "NUMERIC"
+        for table in ("orders", "deleted_orders"):
+            additions[table].update(
+                board_width=board_type,
+                board_height=board_type,
+                board_unit="TEXT CHECK (board_unit IN ('cm', 'in'))",
+            )
         inspector = inspect(connection)
         for table, columns in additions.items():
             if not inspector.has_table(table):

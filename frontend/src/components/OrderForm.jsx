@@ -22,6 +22,7 @@ const STATUS_OPTIONS = [
   { value: false, label: "Pending" },
   { value: true, label: "Finished", activeClassName: "bg-emerald-600 text-white" },
 ]
+const BOARD_UNITS = [{ value: "cm", label: "cm" }, { value: "in", label: "in" }]
 const ALLOWED_FILE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf", "text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"])
 const MAX_FILE_BYTES = 15 * 1024 * 1024
 const FILE_TYPES_BY_EXTENSION = {
@@ -91,6 +92,9 @@ function blank() {
     order_code: "",
     width_cm: "",
     height_cm: "",
+    board_width: "",
+    board_height: "",
+    board_unit: "cm",
     uv: false,
     order_type: "new",
     adjustment_kind: "",
@@ -115,6 +119,9 @@ function fromOrder(order) {
     order_code: order.order_code || "",
     width_cm: order.width_cm ?? legacyDimensions?.[1] ?? "",
     height_cm: order.height_cm ?? legacyDimensions?.[2] ?? "",
+    board_width: order.board_width ?? "",
+    board_height: order.board_height ?? "",
+    board_unit: order.board_unit ?? "cm",
     uv: order.uv,
     order_type: order.order_type,
     adjustment_kind: order.adjustment_kind || "",
@@ -143,15 +150,18 @@ function formatDimension(value) {
   return Number.isFinite(numeric) ? String(numeric) : ""
 }
 
-function DimensionInput({ id, label, value, onChange, placeholder }) {
+function DimensionInput({ id, label, value, onChange, placeholder, unit = "cm", min = 0.01 }) {
+  const increment = 0.1
+
   function adjust(direction) {
-    const next = value === "" ? 0.1 : Math.max(0.01, Number(value) + direction * 0.1)
-    onChange(String(Number(next.toFixed(10))))
+    const next = value === "" ? increment : Math.max(min, Number(value) + direction * increment)
+    const rounded = Number(next.toFixed(10))
+    if (rounded > 0) onChange(String(rounded))
   }
 
   return (
     <div className="relative">
-      <Input id={id} type="number" min="0.01" step="any" inputMode="decimal" value={value}
+      <Input id={id} type="number" min={min} step="any" inputMode="decimal" value={value}
         onChange={onChange} placeholder={placeholder}
         className="pr-8 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
         onKeyDown={(event) => {
@@ -162,8 +172,8 @@ function DimensionInput({ id, label, value, onChange, placeholder }) {
         }}
       />
       <div className="absolute inset-y-0 right-0.5 grid w-7 grid-rows-2 text-muted-foreground">
-        <button type="button" tabIndex={-1} aria-label={`Increase ${label} by 0.1 cm`} onClick={() => adjust(1)} className="grid place-items-center rounded hover:bg-sky-100"><ChevronUp className="size-3" /></button>
-        <button type="button" tabIndex={-1} aria-label={`Decrease ${label} by 0.1 cm`} onClick={() => adjust(-1)} className="grid place-items-center rounded hover:bg-sky-100"><ChevronDown className="size-3" /></button>
+        <button type="button" tabIndex={-1} aria-label={`Increase ${label} by ${increment} ${unit}`} onClick={() => adjust(1)} className="grid place-items-center rounded hover:bg-sky-100"><ChevronUp className="size-3" /></button>
+        <button type="button" tabIndex={-1} aria-label={`Decrease ${label} by ${increment} ${unit}`} onClick={() => adjust(-1)} className="grid place-items-center rounded hover:bg-sky-100"><ChevronDown className="size-3" /></button>
       </div>
     </div>
   )
@@ -322,6 +332,14 @@ export default function OrderForm({ initial, customers = [], products = [], size
     if ((width === null) !== (height === null) || (width !== null && (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0))) {
       throw new Error("Enter both width and height as positive centimetre measurements.")
     }
+    const boardWidth = values.board_width || null
+    const boardHeight = values.board_height || null
+    if ((boardWidth === null) !== (boardHeight === null)) {
+      throw new Error("Enter both board width and board height, or leave both blank.")
+    }
+    if (boardWidth !== null && !(Number(boardWidth) > 0 && Number(boardHeight) > 0)) {
+      throw new Error("Board width and height must be greater than zero.")
+    }
     const payload = {
       order_date: values.order_date,
       customer_name: customer,
@@ -330,6 +348,9 @@ export default function OrderForm({ initial, customers = [], products = [], size
       product_size: width === null ? (editing && initial.width_cm == null ? initial.product_size : "") : `${formatDimension(width)} × ${formatDimension(height)} CM`,
       width_cm: width,
       height_cm: height,
+      board_width: boardWidth,
+      board_height: boardHeight,
+      board_unit: boardWidth === null ? null : values.board_unit,
       uv: values.uv,
       order_type: values.order_type,
       adjustment_kind: values.order_type === "adjustment" ? values.adjustment_kind : "",
@@ -467,7 +488,9 @@ export default function OrderForm({ initial, customers = [], products = [], size
     }
   }
 
-  const draftIsBlank = !images.length && Object.entries(blank()).every(([key, value]) => values[key] === value)
+  const draftIsBlank = !images.length && Object.entries(blank()).every(([key, value]) => key === "board_unit" || values[key] === value)
+  const boardUnitLabel = values.board_unit.toUpperCase()
+  const boardInches = values.board_unit === "in"
 
   function chooseFiles(event) {
     const next = []
@@ -554,7 +577,21 @@ export default function OrderForm({ initial, customers = [], products = [], size
         <Field label="Height (CM)" htmlFor={id("height")}>
           <DimensionInput id={id("height")} label="height" value={values.height_cm} onChange={set("height_cm")} placeholder="e.g. 90" />
         </Field>
-        <p className="col-span-2 text-xs text-muted-foreground">Measurements are stored in centimetres. Leave both blank only when no dimensions apply.</p>
+        <section aria-labelledby={id("board-size")} className="col-span-2 grid min-w-0 grid-cols-2 gap-3 border-t pt-3">
+          <div className="col-span-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 id={id("board-size")} className="text-sm font-semibold">Board size</h3>
+            <Segmented label="Board size unit" className="w-24" value={values.board_unit} onChange={set("board_unit")} options={BOARD_UNITS} />
+          </div>
+          <Field label={<><span className="sr-only">Board </span>Width ({boardUnitLabel})</>} htmlFor={id("board-width")}>
+            <DimensionInput id={id("board-width")} label="board width" value={values.board_width} onChange={set("board_width")}
+              unit={values.board_unit} min={0} placeholder={boardInches ? "e.g. 24" : "e.g. 60"} />
+          </Field>
+          <Field label={<><span className="sr-only">Board </span>Height ({boardUnitLabel})</>} htmlFor={id("board-height")}>
+            <DimensionInput id={id("board-height")} label="board height" value={values.board_height} onChange={set("board_height")}
+              unit={values.board_unit} min={0} placeholder={boardInches ? "e.g. 36" : "e.g. 90"} />
+          </Field>
+        </section>
+        <p className="col-span-2 text-xs text-muted-foreground">Print measurements are stored in centimetres. Board size is stored in the unit you pick. Leave blank when no dimensions apply.</p>
       </div>
 
       <div className="grid grid-cols-2 gap-3 min-[380px]:grid-cols-3">

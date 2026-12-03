@@ -21,6 +21,7 @@ from .images import make_webp_thumbnail
 from .models import DeletedOrder, Order, OrderAttachment, PendingObjectDeletion, Profile
 from .schemas import BulkOrderCreate, CleanupSelection, DeletedOrderOut, LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, TrashSelection, to_title_case
 from .security import make_token, read_token
+from .schemas import validate_board_size
 from .storage import configured as storage_configured, delete as delete_from_storage, upload as upload_to_storage, verify_bucket
 from .storage import bucket_usage, delete_batch
 
@@ -47,6 +48,7 @@ FILE_SUFFIXES = {
 MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 MAX_EXPORT_ORDERS = 5_000
 CLEANUP_BATCH = 50
+BOARD_FIELDS = ("board_width", "board_height", "board_unit")
 export_slot = BoundedSemaphore(1)
 
 
@@ -445,7 +447,7 @@ def upload_attachment(order_id: int, _: User, db: Db, file: UploadFile = File(..
 
 @api.patch("/orders/{order_id}", response_model=OrderOut)
 def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
-    order = db.get(Order, order_id)
+    order = db.get(Order, order_id, with_for_update=True)
     if not order:
         raise HTTPException(404, "Order not found")
     changes = body.model_dump(exclude_unset=True)
@@ -456,8 +458,18 @@ def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
         raise HTTPException(422, "Width and height must both be provided in centimetres.")
     if "width_cm" in changes or "height_cm" in changes:
         changes["product_size"] = f"{width:g} × {height:g} CM" if width is not None else ""
+    if any(field in changes for field in BOARD_FIELDS):
+        board_width, board_height, board_unit = (
+            changes.get(field, getattr(order, field)) for field in BOARD_FIELDS
+        )
+        try:
+            validate_board_size(board_width, board_height, board_unit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if board_width is None:
+            changes["board_unit"] = None
     for key, value in changes.items():
-        if value is None and key not in {"eta", "width_cm", "height_cm"}:
+        if value is None and key not in ("eta", "width_cm", "height_cm", *BOARD_FIELDS):
             continue
         setattr(order, key, value)
     if finished_changed:
@@ -477,6 +489,9 @@ def archived_copy(order: Order, user: str) -> DeletedOrder:
         product_size=order.product_size,
         width_cm=order.width_cm,
         height_cm=order.height_cm,
+        board_width=order.board_width,
+        board_height=order.board_height,
+        board_unit=order.board_unit,
         price=order.price,
         uv=order.uv,
         order_type=order.order_type,
@@ -658,6 +673,9 @@ def restore_from_trash(trash_id: int, _: User, db: Db):
         product_size=archived.product_size,
         width_cm=archived.width_cm,
         height_cm=archived.height_cm,
+        board_width=archived.board_width,
+        board_height=archived.board_height,
+        board_unit=archived.board_unit,
         price=archived.price,
         uv=archived.uv,
         order_type=archived.order_type,

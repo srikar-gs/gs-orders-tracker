@@ -1,6 +1,7 @@
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import today_local
@@ -19,7 +20,29 @@ class Profile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
-class Order(Base):
+class BoardDimension(TypeDecorator):
+    """Use native decimals in Postgres and lossless decimal strings in SQLite."""
+
+    impl = Numeric
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(Text() if dialect.name == "sqlite" else Numeric())
+
+    def process_bind_param(self, value, dialect):
+        return str(value) if value is not None and dialect.name == "sqlite" else value
+
+    def process_result_value(self, value, dialect):
+        return Decimal(value) if value is not None and dialect.name == "sqlite" else value
+
+
+class BoardSizeColumns:
+    board_width: Mapped[Decimal | None] = mapped_column(BoardDimension(), nullable=True)
+    board_height: Mapped[Decimal | None] = mapped_column(BoardDimension(), nullable=True)
+    board_unit: Mapped[str | None] = mapped_column(Text, CheckConstraint("board_unit IN ('cm', 'in')"), nullable=True)
+
+
+class Order(BoardSizeColumns, Base):
     __tablename__ = "orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -88,7 +111,7 @@ class OrderAttachment(Base):
         return self.content_type.startswith("image/")
 
 
-class DeletedOrder(Base):
+class DeletedOrder(BoardSizeColumns, Base):
     """An order moved to Trash. Kept separate so the active orders table stays unchanged."""
 
     __tablename__ = "deleted_orders"

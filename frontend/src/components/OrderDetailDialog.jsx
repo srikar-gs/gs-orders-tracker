@@ -4,7 +4,7 @@ import AttachmentViewer from "@/components/AttachmentViewer"
 import OrderForm from "@/components/OrderForm"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { formatDay } from "@/lib/format"
+import { formatBoardSize, formatDay } from "@/lib/format"
 import { splitNotes } from "@/lib/notes"
 
 function Info({ label, value }) {
@@ -79,7 +79,7 @@ export default function OrderDetailDialog({ order, open, onOpenChange, customers
           </div>
         ) : <div className="grid gap-4 bg-slate-50/70 p-4 sm:p-6">
           <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
-            <section className="rounded-xl border bg-white p-4 shadow-xs"><h3 className="flex items-center gap-2 border-b pb-3 text-sm font-semibold"><Package className="size-4 text-primary" /> Order details</h3><dl className="grid grid-cols-2 gap-x-4"><Info label="Customer" value={order.customer_name} /><Info label="Product" value={order.product_name} /><Info label="Order code" value={order.order_code} /><Info label="Type" value={order.order_type === "adjustment" ? `Adjustment${order.adjustment_kind ? ` · ${order.adjustment_kind}` : ""}` : "New order"} /><Info label="Dimensions" value={dimensions} /><Info label="Quantity" value={order.quantity} /></dl></section>
+            <section className="rounded-xl border bg-white p-4 shadow-xs"><h3 className="flex items-center gap-2 border-b pb-3 text-sm font-semibold"><Package className="size-4 text-primary" /> Order details</h3><dl className="grid grid-cols-2 gap-x-4"><Info label="Customer" value={order.customer_name} /><Info label="Product" value={order.product_name} /><Info label="Order code" value={order.order_code} /><Info label="Type" value={order.order_type === "adjustment" ? `Adjustment${order.adjustment_kind ? ` · ${order.adjustment_kind}` : ""}` : "New order"} /><Info label="Print dimensions" value={dimensions} /><Info label="Board size" value={formatBoardSize(order)} /><Info label="Quantity" value={order.quantity} /></dl></section>
             <div className="grid gap-4"><section className="rounded-xl border bg-white p-4 shadow-xs"><h3 className="flex items-center gap-2 border-b pb-3 text-sm font-semibold"><CalendarDays className="size-4 text-primary" /> Schedule</h3><dl className="grid grid-cols-2 gap-x-4"><Info label="Ordered" value={formatDay(order.order_date)} /><Info label="Due" value={order.eta ? formatDay(order.eta) : null} /><Info label="Status" value={order.finished ? "Done" : "Pending"} /><Info label="Entered by" value={order.created_by} /></dl></section><section className="rounded-xl border bg-white p-4 shadow-xs"><h3 className="flex items-center gap-2 border-b pb-3 text-sm font-semibold"><Printer className="size-4 text-primary" /> Production</h3><dl className="grid grid-cols-3 gap-x-3"><Info label="Priority" value={<span className="capitalize">{order.priority}</span>} /><Info label="Colors" value={order.color} /><Info label="UV" value={order.uv ? "Yes" : "No"} /></dl></section></div>
           </div>
           <div className={`grid gap-4 ${order.order_type === "adjustment" ? "sm:grid-cols-2" : ""}`}><NotesCard key={`${order.id}-notes`} title="Order notes" text={orderNotes} />{order.order_type === "adjustment" && <NotesCard key={`${order.id}-adjustment`} title="Adjustment details" text={adjustmentNotes} />}</div>

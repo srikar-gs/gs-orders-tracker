@@ -69,6 +69,51 @@ def test_customer_name_is_trimmed_and_title_cased(client, auth):
     assert make(client, auth, customer_name="  srihari  TRADERS  ")["customer_name"] == "Srihari Traders"
 
 
+def test_board_size_round_trips_without_conversion(client, auth):
+    fields = ("board_width", "board_height", "board_unit")
+    width, height = "24.12345678901234567890", "36.50"
+    order = make(client, auth, width_cm=12, height_cm=18, board_width=width, board_height=height, board_unit="in")
+    assert tuple(order[field] for field in fields) == (width, height, "in")
+    assert order["width_cm"] == 12
+    assert order["height_cm"] == 18
+
+    path = f"/api/orders/{order['id']}"
+    response = client.patch(path, json={"board_unit": "cm"}, headers=auth)
+    assert response.status_code == 200
+    assert tuple(response.json()[field] for field in fields) == (width, height, "cm")
+
+    assert client.delete(path, headers=auth).status_code == 204
+    archived = client.get("/api/trash", headers=auth).json()[0]
+    assert tuple(archived[field] for field in fields) == (width, height, "cm")
+    response = client.post(f"/api/trash/{archived['id']}/restore", headers=auth)
+    assert response.status_code == 200
+    restored = response.json()
+    assert tuple(restored[field] for field in fields) == (width, height, "cm")
+
+    response = client.patch(f"/api/orders/{restored['id']}", json={"board_width": None, "board_height": None}, headers=auth)
+    assert response.status_code == 200
+    assert tuple(response.json()[field] for field in fields) == (None, None, None)
+
+
+def test_board_size_validates_pairs_positive_values_and_units(client, auth):
+    for board in (
+        {"board_width": "24", "board_unit": "in"},
+        {"board_width": "0", "board_height": "36", "board_unit": "cm"},
+        {"board_width": "24", "board_height": "36", "board_unit": "mm"},
+        {"board_width": "24", "board_height": "36"},
+    ):
+        response = client.post("/api/orders", json={"customer_name": "Example", **board}, headers=auth)
+        assert response.status_code == 422
+
+    blank = make(client, auth, board_unit="in")
+    assert blank["board_width"] is None and blank["board_height"] is None and blank["board_unit"] is None
+    path = f"/api/orders/{blank['id']}"
+    assert client.patch(path, json={"board_height": "36"}, headers=auth).status_code == 422
+    response = client.patch(path, json={"board_width": "0.005", "board_height": "36", "board_unit": "in"}, headers=auth)
+    assert response.status_code == 200
+    assert response.json()["board_width"] == "0.005"
+
+
 def test_toggle_finished_and_filters(client, auth):
     today = today_local()
     a = make(client, auth, customer_name="Overdue Co", eta=(today - timedelta(days=2)).isoformat())
