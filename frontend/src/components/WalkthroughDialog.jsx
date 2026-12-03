@@ -15,14 +15,14 @@ const STEPS = [
     target: "orders-list",
     icon: ListChecks,
     title: "Track work in this list",
-    body: "Open orders appear here. Mark them done when ready, or use the edit and delete controls at the end of each row.",
+    body: "Open orders appear here. Select a row to view and edit its full details, mark it done, or use the delete control.",
     placement: "left",
   },
   {
     target: "filters-and-search",
     icon: Search,
     title: "Search, filter, and sort",
-    body: "Search across orders, open Filters for specific fields, or select any table heading to change the order of the list.",
+    body: "Search across orders, open Filters for specific fields, or use Sort by to change the order of the list.",
     placement: "bottom",
   },
   {

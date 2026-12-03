@@ -1,7 +1,8 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from .config import today_local
 
@@ -11,6 +12,21 @@ Color = Literal["1 Col", "2 Col", "4 Col", ""]
 AdjustmentKind = Literal["", "reprint", "modification"]
 CustomerName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 ProfileName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+BoardUnit = Literal["cm", "in"]
+BoardDimension = Annotated[Decimal, Field(gt=0, allow_inf_nan=False)]
+
+
+def validate_board_size(width: Decimal | None, height: Decimal | None, unit: BoardUnit | None) -> None:
+    if (width is None) != (height is None):
+        raise ValueError("Enter both board width and board height, or leave both blank.")
+    if width is not None and unit is None:
+        raise ValueError("Choose cm or in for the board size.")
+
+
+class BoardSizeFields(BaseModel):
+    board_width: BoardDimension | None = None
+    board_height: BoardDimension | None = None
+    board_unit: BoardUnit | None = None
 
 
 def to_title_case(value: str) -> str:
@@ -44,12 +60,14 @@ class LoginOut(BaseModel):
     username: str
 
 
-class OrderCreate(BaseModel):
+class OrderCreate(BoardSizeFields):
     order_date: date = Field(default_factory=today_local)
     customer_name: CustomerName
     product_name: str = Field("", max_length=150)
     order_code: str = Field("", max_length=100)
     product_size: str = Field("", max_length=100)
+    width_cm: float | None = Field(None, gt=0, le=100000)
+    height_cm: float | None = Field(None, gt=0, le=100000)
     uv: bool = False
     order_type: OrderType = "new"
     adjustment_kind: AdjustmentKind = ""
@@ -58,6 +76,17 @@ class OrderCreate(BaseModel):
     quantity: int = Field(1, ge=1)
     eta: date | None = None
     details: str = ""
+
+    @model_validator(mode="after")
+    def dimensions_together(self):
+        if (self.width_cm is None) != (self.height_cm is None):
+            raise ValueError("Width and height must both be provided in centimetres.")
+        if self.width_cm is not None:
+            self.product_size = f"{self.width_cm:g} × {self.height_cm:g} CM"
+        validate_board_size(self.board_width, self.board_height, self.board_unit)
+        if self.board_width is None:
+            self.board_unit = None
+        return self
 
     @field_validator("customer_name")
     @classmethod
@@ -70,7 +99,7 @@ class OrderCreate(BaseModel):
         return to_title_case(v)
 
 
-class OrderUpdate(BaseModel):
+class OrderUpdate(BoardSizeFields):
     """Every field optional: send only what changed. eta=null clears the ETA."""
 
     order_date: date | None = None
@@ -78,6 +107,8 @@ class OrderUpdate(BaseModel):
     product_name: str | None = Field(None, max_length=150)
     order_code: str | None = Field(None, max_length=100)
     product_size: str | None = Field(None, max_length=100)
+    width_cm: float | None = Field(None, gt=0, le=100000)
+    height_cm: float | None = Field(None, gt=0, le=100000)
     uv: bool | None = None
     order_type: OrderType | None = None
     adjustment_kind: AdjustmentKind | None = None
@@ -106,11 +137,12 @@ class AttachmentOut(BaseModel):
     original_name: str
     content_type: str
     size: int
+    is_image: bool
     url: str
     thumbnail_url: str
 
 
-class OrderOut(BaseModel):
+class OrderOut(BoardSizeFields):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -119,6 +151,8 @@ class OrderOut(BaseModel):
     product_name: str
     order_code: str
     product_size: str
+    width_cm: float | None
+    height_cm: float | None
     uv: bool
     order_type: OrderType
     adjustment_kind: AdjustmentKind
@@ -137,6 +171,15 @@ class OrderOut(BaseModel):
 
 class BulkOrderCreate(BaseModel):
     orders: list[OrderCreate] = Field(min_length=1, max_length=50)
+
+
+class CleanupSelection(BaseModel):
+    cutoff: date
+    order_ids: list[int] = Field(min_length=1, max_length=50)
+
+
+class TrashSelection(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=50)
 
 
 class OrdersPage(BaseModel):

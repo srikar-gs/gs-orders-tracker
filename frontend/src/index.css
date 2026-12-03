@@ -28,24 +28,24 @@
 
 :root {
   --radius: 0.5rem;
-  --background: oklch(0.975 0.004 255);
-  --foreground: oklch(0.22 0.02 260);
+  --background: oklch(0.975 0.014 235);
+  --foreground: oklch(0.22 0.035 255);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.22 0.02 260);
+  --card-foreground: oklch(0.22 0.035 255);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.22 0.02 260);
-  --primary: oklch(0.38 0.1 262);
-  --primary-foreground: oklch(0.98 0.005 262);
-  --secondary: oklch(0.95 0.008 260);
-  --secondary-foreground: oklch(0.3 0.04 262);
-  --muted: oklch(0.95 0.006 260);
-  --muted-foreground: oklch(0.48 0.02 260);
-  --accent: oklch(0.94 0.015 262);
-  --accent-foreground: oklch(0.3 0.06 262);
+  --popover-foreground: oklch(0.22 0.035 255);
+  --primary: oklch(0.47 0.16 245);
+  --primary-foreground: oklch(0.99 0.004 245);
+  --secondary: oklch(0.94 0.026 225);
+  --secondary-foreground: oklch(0.3 0.07 245);
+  --muted: oklch(0.95 0.014 235);
+  --muted-foreground: oklch(0.46 0.025 250);
+  --accent: oklch(0.93 0.04 215);
+  --accent-foreground: oklch(0.28 0.08 240);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.91 0.008 260);
-  --input: oklch(0.87 0.01 260);
-  --ring: oklch(0.55 0.12 262);
+  --border: oklch(0.88 0.022 240);
+  --input: oklch(0.86 0.025 240);
+  --ring: oklch(0.6 0.15 235);
 }
 
 @layer base {
@@ -56,11 +56,20 @@
     @apply bg-background text-foreground font-sans antialiased;
     min-height: 100vh;
     background-image:
-      linear-gradient(135deg, oklch(0.985 0.01 250 / 0.78), oklch(0.96 0.012 250 / 0.8)),
-      url("/app-background.jpg");
+      radial-gradient(circle at 8% 8%, oklch(0.89 0.06 218 / 0.75), transparent 34%),
+      radial-gradient(circle at 92% 5%, oklch(0.92 0.07 75 / 0.58), transparent 28%),
+      linear-gradient(145deg, oklch(0.985 0.008 240), oklch(0.95 0.022 240));
     background-position: center;
     background-size: cover;
     background-attachment: fixed;
+  }
+
+  select {
+    @apply border-input bg-card text-foreground shadow-xs outline-none transition-[border-color,box-shadow];
+  }
+
+  select:focus-visible {
+    @apply border-ring ring-[3px] ring-ring/50;
   }
 
   #root {
@@ -78,7 +87,7 @@
     content: "";
     pointer-events: none;
     background: url("/app-background.jpg") center / cover no-repeat;
-    opacity: 0.48;
+    opacity: 0.08;
   }
 
   #root::before {

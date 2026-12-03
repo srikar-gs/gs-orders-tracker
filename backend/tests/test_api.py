@@ -18,6 +18,7 @@ def make(client, auth, **overrides):
 
 def test_health_needs_no_login(client):
     assert client.get("/api/health").json() == {"ok": True}
+    assert client.get("/api/ready").json() == {"ok": True}
 
 
 def test_profiles_and_login(client):
@@ -47,12 +48,13 @@ def test_orders_require_login(client):
 
 
 def test_create_defaults_and_fields(client, auth):
-    order = make(client, auth, uv=True, order_type="adjustment", details="Gloss", order_code="JOB-024")
+    order = make(client, auth, uv=True, order_type="adjustment", details="Gloss", order_code="JOB-024", width_cm=60, height_cm=90)
     assert order["created_by"] == "Alice"
     assert order["order_date"] == today_local().isoformat()
     assert order["finished"] is False and order["eta"] is None
     assert order["uv"] is True and order["order_type"] == "adjustment"
     assert order["order_code"] == "JOB-024"
+    assert order["width_cm"] == 60 and order["height_cm"] == 90
 
 
 def test_create_validation(client, auth):
@@ -60,10 +62,56 @@ def test_create_validation(client, auth):
     assert client.post("/api/orders", json={"customer_name": "A", "quantity": 0}, headers=auth).status_code == 422
     assert client.post("/api/orders", json={"customer_name": "A", "priority": "urgent"}, headers=auth).status_code == 422
     assert client.post("/api/orders", json={"customer_name": "A", "order_type": "x"}, headers=auth).status_code == 422
+    assert client.post("/api/orders", json={"customer_name": "A", "width_cm": 12}, headers=auth).status_code == 422
 
 
 def test_customer_name_is_trimmed_and_title_cased(client, auth):
     assert make(client, auth, customer_name="  srihari  TRADERS  ")["customer_name"] == "Srihari Traders"
+
+
+def test_board_size_round_trips_without_conversion(client, auth):
+    fields = ("board_width", "board_height", "board_unit")
+    width, height = "24.12345678901234567890", "36.50"
+    order = make(client, auth, width_cm=12, height_cm=18, board_width=width, board_height=height, board_unit="in")
+    assert tuple(order[field] for field in fields) == (width, height, "in")
+    assert order["width_cm"] == 12
+    assert order["height_cm"] == 18
+
+    path = f"/api/orders/{order['id']}"
+    response = client.patch(path, json={"board_unit": "cm"}, headers=auth)
+    assert response.status_code == 200
+    assert tuple(response.json()[field] for field in fields) == (width, height, "cm")
+
+    assert client.delete(path, headers=auth).status_code == 204
+    archived = client.get("/api/trash", headers=auth).json()[0]
+    assert tuple(archived[field] for field in fields) == (width, height, "cm")
+    response = client.post(f"/api/trash/{archived['id']}/restore", headers=auth)
+    assert response.status_code == 200
+    restored = response.json()
+    assert tuple(restored[field] for field in fields) == (width, height, "cm")
+
+    response = client.patch(f"/api/orders/{restored['id']}", json={"board_width": None, "board_height": None}, headers=auth)
+    assert response.status_code == 200
+    assert tuple(response.json()[field] for field in fields) == (None, None, None)
+
+
+def test_board_size_validates_pairs_positive_values_and_units(client, auth):
+    for board in (
+        {"board_width": "24", "board_unit": "in"},
+        {"board_width": "0", "board_height": "36", "board_unit": "cm"},
+        {"board_width": "24", "board_height": "36", "board_unit": "mm"},
+        {"board_width": "24", "board_height": "36"},
+    ):
+        response = client.post("/api/orders", json={"customer_name": "Example", **board}, headers=auth)
+        assert response.status_code == 422
+
+    blank = make(client, auth, board_unit="in")
+    assert blank["board_width"] is None and blank["board_height"] is None and blank["board_unit"] is None
+    path = f"/api/orders/{blank['id']}"
+    assert client.patch(path, json={"board_height": "36"}, headers=auth).status_code == 422
+    response = client.patch(path, json={"board_width": "0.005", "board_height": "36", "board_unit": "in"}, headers=auth)
+    assert response.status_code == 200
+    assert response.json()["board_width"] == "0.005"
 
 
 def test_toggle_finished_and_filters(client, auth):
@@ -88,6 +136,11 @@ def test_toggle_finished_and_filters(client, auth):
     assert names("finished") == ["Overdue Co"]
     assert "Overdue Co" not in names("pending") and "Overdue Co" not in names("overdue")
     assert len(names("all")) == 4
+
+    edited = client.patch(
+        f"/api/orders/{a['id']}", json={"finished": True, "details": "Edited after completion"}, headers=auth
+    ).json()
+    assert edited["finished_at"] == done["finished_at"]
 
     reopened = client.patch(f"/api/orders/{a['id']}", json={"finished": False}, headers=auth).json()
     assert reopened["finished"] is False and reopened["finished_at"] is None
@@ -142,6 +195,19 @@ def test_patch_edit_and_clear_eta(client, auth):
     assert res.status_code == 200
     assert body["priority"] == "high" and body["eta"] is None
     assert body["customer_name"] == "Ravi Traders"  # null never wipes required fields
+
+
+def test_dimensions_edit_and_trash_restore(client, auth):
+    order = make(client, auth, width_cm=60, height_cm=90)
+    assert order["product_size"] == "60 × 90 CM"
+    patched = client.patch(f"/api/orders/{order['id']}", json={"width_cm": 75}, headers=auth)
+    assert patched.status_code == 200
+    assert patched.json()["product_size"] == "75 × 90 CM"
+    assert client.delete(f"/api/orders/{order['id']}", headers=auth).status_code == 204
+    archived = client.get("/api/trash", headers=auth).json()[0]
+    assert (archived["width_cm"], archived["height_cm"]) == (75, 90)
+    restored = client.post(f"/api/trash/{archived['id']}/restore", headers=auth).json()
+    assert (restored["width_cm"], restored["height_cm"]) == (75, 90)
 
 
 def test_patch_and_delete_unknown_order(client, auth):
@@ -205,8 +271,121 @@ def test_export_xlsx(client, auth):
     assert res.status_code == 200
     assert "spreadsheetml" in res.headers["content-type"]
     assert "attachment" in res.headers["content-disposition"]
+    assert res.headers["x-order-count"] == "1"
     ws = load_workbook(BytesIO(res.content)).active
     assert ws[2][2].value == "Export Me" and ws[2][3].value == "Flyers" and ws[2][8].value == "Yes"
+
+
+def test_export_filters_customer_date_and_priority(client, auth):
+    day = today_local()
+    make(client, auth, customer_name="Shirdi", priority="high", order_date=day.isoformat())
+    make(client, auth, customer_name="Shirdi Press", priority="high", order_date=day.isoformat())
+    make(client, auth, customer_name="Shirdi", priority="low", order_date=(day - timedelta(days=10)).isoformat())
+    response = client.get("/api/orders/export", params={
+        "status": "all", "customer": "Shirdi", "customer_exact": "true", "priority": "high",
+        "order_date_from": day.isoformat(), "order_date_to": day.isoformat(),
+    }, headers=auth)
+    assert response.status_code == 200
+    assert response.headers["x-order-count"] == "1"
+    sheet = load_workbook(BytesIO(response.content)).active
+    assert sheet.max_row == 2
+    assert sheet[2][2].value == "Shirdi"
+
+
+def test_selected_names_match_exactly_in_worklist_and_export(client, auth):
+    exact = make(client, auth, customer_name="Shirdi", product_name="Table Book")
+    make(client, auth, customer_name="Shirdi Press", product_name="Table Book")
+    make(client, auth, customer_name="Shirdi", product_name="Table Book Cover")
+    params = {"status": "all", "customer": "shirdi", "product": "table book"}
+
+    page = client.get("/api/orders/page", params=params, headers=auth)
+    assert page.json()["total"] == 3
+
+    params.update(customer_exact=True, product_exact=True)
+    page = client.get("/api/orders/page", params=params, headers=auth)
+    assert [order["id"] for order in page.json()["items"]] == [exact["id"]]
+    export = client.get("/api/orders/export", params=params, headers=auth)
+    assert export.status_code == 200
+    assert export.headers["x-order-count"] == "1"
+
+
+def test_large_exports_return_a_range_hint(client, auth, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "MAX_EXPORT_ORDERS", 1)
+    make(client, auth)
+    make(client, auth)
+    response = client.get("/api/orders/export", headers=auth)
+    assert response.status_code == 413
+    assert "smaller date range" in response.json()["detail"]
+    with main.export_slot:
+        assert client.get("/api/orders/export", headers=auth).status_code == 429
+
+
+def test_cleanup_reviews_only_old_completed_orders_and_retries_file_deletion(client, auth, monkeypatch):
+    from app import main, storage
+
+    monkeypatch.setattr(main, "upload_to_storage", lambda *_: None)
+    monkeypatch.setattr(storage, "public_url", lambda key: f"https://uploads.example/{key}")
+    day = today_local()
+    cutoff = (day - timedelta(days=30)).isoformat()
+    done = make(client, auth, order_date=cutoff, customer_name="Old Completed")
+    stale = make(client, auth, order_date=cutoff, customer_name="Reopened")
+    recent = make(client, auth, order_date=day.isoformat())
+    pending = make(client, auth, order_date=cutoff)
+    for order in (done, stale, recent):
+        client.patch(f"/api/orders/{order['id']}", json={"finished": True}, headers=auth)
+
+    attached = client.post(
+        f"/api/orders/{done['id']}/attachments", headers=auth,
+        files={"file": ("proof.txt", b"proof", "text/plain")},
+    ).json()["attachments"][0]
+    assert client.get("/api/maintenance/usage").status_code == 401
+    preview = client.get("/api/maintenance/completed", params={"cutoff": cutoff}, headers=auth).json()
+    assert preview["total"] == 2
+    assert [row["id"] for row in preview["orders"]] == [done["id"], stale["id"]]
+
+    client.patch(f"/api/orders/{stale['id']}", json={"finished": False}, headers=auth)
+    response = client.post(
+        "/api/maintenance/completed", json={"cutoff": cutoff, "order_ids": [done["id"], stale["id"]]}, headers=auth,
+    )
+    assert response.status_code == 409
+    assert client.get("/api/trash/page", headers=auth).json()["total"] == 0
+    assert client.post(
+        "/api/maintenance/completed", json={"cutoff": cutoff, "order_ids": [done["id"]]}, headers=auth,
+    ).json() == {"moved": 1}
+    trash = client.get("/api/trash/page", headers=auth).json()["items"][0]
+    assert trash["attachment_count"] == 1
+
+    key = attached["url"].removeprefix("https://uploads.example/")
+    monkeypatch.setattr(main, "delete_batch", lambda keys: set(keys))
+    purge = client.post("/api/trash/purge", json={"ids": [trash["id"]]}, headers=auth)
+    assert purge.json() == {"removed_orders": 1, "removed_files": 0, "pending_files": 1}
+    usage = client.get("/api/maintenance/usage", headers=auth).json()
+    assert usage["database_bytes"] > 0 and usage["pending_files"] == 1
+    assert usage["active_orders"] == 3 and usage["trash_orders"] == 0
+    deleted = []
+    monkeypatch.setattr(main, "delete_batch", lambda keys: deleted.extend(keys) or set())
+    assert client.post("/api/maintenance/retry-files", headers=auth).json() == {"removed_files": 1, "pending_files": 0}
+    assert deleted == [key]
+    remaining = client.get("/api/orders", params={"status": "all"}, headers=auth).json()
+    assert {row["id"] for row in remaining} == {recent["id"], stale["id"], pending["id"]}
+
+
+def test_bucket_measurement_has_bounded_pages(monkeypatch):
+    from app import storage
+
+    class FakeStorage:
+        def get_paginator(self, _):
+            return self
+
+        def paginate(self, **_):
+            for _ in range(10):
+                yield {"Contents": [{"Size": 10}], "IsTruncated": True}
+            raise AssertionError("The scan must stop after ten pages")
+
+    monkeypatch.setattr(storage, "client", FakeStorage)
+    assert storage.bucket_usage() == {"bytes": 100, "objects": 10, "complete": False}
 
 
 def test_attachment_upload_creates_a_webp_thumbnail(client, auth, monkeypatch):
@@ -233,6 +412,37 @@ def test_attachment_upload_creates_a_webp_thumbnail(client, auth, monkeypatch):
     with Image.open(BytesIO(uploaded[1][1])) as thumbnail:
         assert thumbnail.format == "WEBP"
         assert max(thumbnail.size) == 300
+
+    assert client.delete(f"/api/orders/{order['id']}", headers=auth).status_code == 204
+    archived = client.get("/api/trash", headers=auth).json()[0]
+    restored = client.post(f"/api/trash/{archived['id']}/restore", headers=auth)
+    assert restored.status_code == 200
+    restored_files = restored.json()["attachments"]
+    assert len(restored_files) == 1
+    assert restored_files[0]["url"] == attachment["url"]
+    assert restored_files[0]["thumbnail_url"] == attachment["thumbnail_url"]
+    assert len(uploaded) == 2  # Restoring reuses the existing storage objects.
+
+
+def test_reference_file_upload_needs_no_thumbnail(client, auth, monkeypatch):
+    from app import main, storage
+
+    order = make(client, auth)
+    uploaded = []
+    monkeypatch.setattr(main, "upload_to_storage", lambda key, body, content_type: uploaded.append((key, body, content_type)))
+    monkeypatch.setattr(storage, "public_url", lambda key: f"https://uploads.example/{key}")
+
+    response = client.post(
+        f"/api/orders/{order['id']}/attachments",
+        headers=auth,
+        files={"file": ("instructions.pdf", b"%PDF-reference", "application/pdf")},
+    )
+
+    assert response.status_code == 200, response.text
+    attachment = response.json()["attachments"][0]
+    assert attachment["is_image"] is False
+    assert attachment["url"].startswith("https://uploads.example/files/")
+    assert len(uploaded) == 1 and uploaded[0][2] == "application/pdf"
 
 
 def test_bulk_orders_and_preflight(client, auth, monkeypatch):

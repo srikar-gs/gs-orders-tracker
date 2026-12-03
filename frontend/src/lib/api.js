@@ -23,6 +23,12 @@ export class ApiError extends Error {
 
 function describeError(detail, fallback) {
   if (typeof detail === "string") return detail
+  if (detail?.checks) {
+    const failures = []
+    if (detail.checks.database === false) failures.push("Order database")
+    if (detail.checks.object_storage === false) failures.push("File storage")
+    if (failures.length) return `${failures.join(" and ")} unavailable`
+  }
   if (Array.isArray(detail) && detail.length) {
     const first = detail[0]
     const field = Array.isArray(first.loc) ? first.loc[first.loc.length - 1] : ""
@@ -66,21 +72,28 @@ async function request(path, { method = "GET", body, raw = false } = {}) {
   return res.json()
 }
 
-async function uploadAttachment(orderId, file) {
+async function uploadAttachment(orderId, file, onProgress) {
   const token = getToken()
   const form = new FormData()
   form.append("file", file)
-  let res
-  try {
-    res = await fetch(`/api/orders/${orderId}/attachments`, { method: "POST", headers: token ? { Authorization: `Bearer ${token}` } : {}, body: form })
-  } catch {
-    throw new ApiError("Can't reach the server while uploading the image.", 0)
-  }
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}))
-    throw new ApiError(describeError(data.detail, "Could not upload the image"), res.status)
-  }
-  return res.json()
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open("POST", `/api/orders/${orderId}/attachments`)
+    if (token) request.setRequestHeader("Authorization", `Bearer ${token}`)
+    request.upload.onprogress = (event) => { if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100)) }
+    request.onerror = () => reject(new ApiError("Can't reach the server while uploading the file.", 0))
+    request.onload = () => {
+      let data = {}
+      try { data = JSON.parse(request.responseText) } catch { /* response was not JSON */ }
+      if (request.status === 401 && token) {
+        clearSession()
+        window.dispatchEvent(new Event("auth:logout"))
+      }
+      if (request.status < 200 || request.status >= 300) reject(new ApiError(describeError(data.detail, "Could not upload the file"), request.status))
+      else { onProgress?.(100); resolve(data) }
+    }
+    request.send(form)
+  })
 }
 
 function downloadBlob(blob, filename) {
@@ -112,18 +125,27 @@ export const api = {
   customers: () => request("/customers"),
   products: () => request("/products"),
   sizes: () => request("/sizes"),
-  trash: () => request("/trash"),
+  trash: (page = 1) => request(`/trash/page?page=${page}`),
   restoreTrash: (id) => request(`/trash/${id}/restore`, { method: "POST" }),
-  deleteTrash: (id) => request(`/trash/${id}`, { method: "DELETE" }),
-  clearTrash: () => request("/trash", { method: "DELETE" }),
+  purgeTrash: (ids) => request("/trash/purge", { method: "POST", body: { ids } }),
+  storageUsage: () => request("/maintenance/usage"),
+  bucketUsage: () => request("/maintenance/bucket"),
+  previewCleanup: (cutoff) => request(`/maintenance/completed?${new URLSearchParams({ cutoff })}`),
+  archiveCompleted: (cutoff, orderIds) => request("/maintenance/completed", { method: "POST", body: { cutoff, order_ids: orderIds } }),
+  retryFileCleanup: () => request("/maintenance/retry-files", { method: "POST" }),
   createOrder: (order) => request("/orders", { method: "POST", body: order }),
   createOrdersBulk: (orders) => request("/orders/bulk", { method: "POST", body: { orders } }),
   uploadAttachment,
   preflight: () => request("/preflight"),
   updateOrder: (id, changes) => request(`/orders/${id}`, { method: "PATCH", body: changes }),
   deleteOrder: (id) => request(`/orders/${id}`, { method: "DELETE" }),
-  async exportExcel({ status, q }) {
-    const res = await request(`/orders/export?${new URLSearchParams({ status, q: q || "" })}`, { raw: true })
+  async exportExcel(criteria) {
+    const params = new URLSearchParams()
+    Object.entries(criteria).forEach(([key, value]) => {
+      if (value !== "" && value !== null && value !== undefined) params.set(key, String(value))
+    })
+    const res = await request(`/orders/export?${params}`, { raw: true })
+    if (res.headers.get("X-Order-Count") === "0") throw new ApiError("No orders match these export selections. Try a wider date range or fewer filters.", 0)
     const disposition = res.headers.get("Content-Disposition") || ""
     const filename = /filename="([^"]+)"/.exec(disposition)?.[1] || "orders.xlsx"
     downloadBlob(await res.blob(), filename)

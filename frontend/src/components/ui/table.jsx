@@ -24,14 +24,14 @@ function TableHead({ className, ...props }) {
   return (
     <th
       data-slot="table-head"
-      className={cn("h-10 px-3 text-left align-middle font-medium whitespace-nowrap text-muted-foreground", className)}
+      className={cn("h-10 border-r border-slate-200/90 px-3 text-left align-middle font-medium whitespace-nowrap text-muted-foreground last:border-r-0", className)}
       {...props}
     />
   )
 }
 
 function TableCell({ className, ...props }) {
-  return <td data-slot="table-cell" className={cn("px-3 py-3 align-middle", className)} {...props} />
+  return <td data-slot="table-cell" className={cn("border-r border-slate-200/90 px-3 py-3 align-middle last:border-r-0", className)} {...props} />
 }
 
 export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell }

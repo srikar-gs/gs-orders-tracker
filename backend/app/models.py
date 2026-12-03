@@ -1,6 +1,7 @@
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import today_local
@@ -19,7 +20,29 @@ class Profile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
-class Order(Base):
+class BoardDimension(TypeDecorator):
+    """Use native decimals in Postgres and lossless decimal strings in SQLite."""
+
+    impl = Numeric
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(Text() if dialect.name == "sqlite" else Numeric())
+
+    def process_bind_param(self, value, dialect):
+        return str(value) if value is not None and dialect.name == "sqlite" else value
+
+    def process_result_value(self, value, dialect):
+        return Decimal(value) if value is not None and dialect.name == "sqlite" else value
+
+
+class BoardSizeColumns:
+    board_width: Mapped[Decimal | None] = mapped_column(BoardDimension(), nullable=True)
+    board_height: Mapped[Decimal | None] = mapped_column(BoardDimension(), nullable=True)
+    board_unit: Mapped[str | None] = mapped_column(Text, CheckConstraint("board_unit IN ('cm', 'in')"), nullable=True)
+
+
+class Order(BoardSizeColumns, Base):
     __tablename__ = "orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -28,6 +51,10 @@ class Order(Base):
     product_name: Mapped[str] = mapped_column(String(150), default="", index=True)
     order_code: Mapped[str] = mapped_column(String(100), default="", index=True)
     product_size: Mapped[str] = mapped_column(String(100), default="")
+    # product_size remains for existing records and quick search. New entries also retain
+    # their dimensions separately so they can be edited without parsing display text.
+    width_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Kept private for existing PostgreSQL installations that still require this legacy column.
     # It is always written as 0 and is no longer exposed by the API or UI.
     price: Mapped[float] = mapped_column(Float, default=0)
@@ -79,8 +106,12 @@ class OrderAttachment(Base):
         # Old uploads did not have thumbnails. Their full file remains usable.
         return public_url(self.thumbnail_name or self.stored_name)
 
+    @property
+    def is_image(self) -> bool:
+        return self.content_type.startswith("image/")
 
-class DeletedOrder(Base):
+
+class DeletedOrder(BoardSizeColumns, Base):
     """An order moved to Trash. Kept separate so the active orders table stays unchanged."""
 
     __tablename__ = "deleted_orders"
@@ -92,6 +123,8 @@ class DeletedOrder(Base):
     product_name: Mapped[str] = mapped_column(String(150), default="")
     order_code: Mapped[str] = mapped_column(String(100), default="")
     product_size: Mapped[str] = mapped_column(String(100), default="")
+    width_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
     price: Mapped[float] = mapped_column(Float, default=0)
     uv: Mapped[bool] = mapped_column(Boolean, default=False)
     order_type: Mapped[str] = mapped_column(String(20), default="new")
@@ -108,3 +141,11 @@ class DeletedOrder(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     deleted_by: Mapped[str] = mapped_column(String(50), default="")
     deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    attachment_metadata: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+
+
+class PendingObjectDeletion(Base):
+    __tablename__ = "pending_object_deletions"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
