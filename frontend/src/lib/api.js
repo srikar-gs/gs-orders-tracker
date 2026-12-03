@@ -23,6 +23,12 @@ export class ApiError extends Error {
 
 function describeError(detail, fallback) {
   if (typeof detail === "string") return detail
+  if (detail?.checks) {
+    const failures = []
+    if (detail.checks.database === false) failures.push("Order database")
+    if (detail.checks.object_storage === false) failures.push("File storage")
+    if (failures.length) return `${failures.join(" and ")} unavailable`
+  }
   if (Array.isArray(detail) && detail.length) {
     const first = detail[0]
     const field = Array.isArray(first.loc) ? first.loc[first.loc.length - 1] : ""
@@ -119,10 +125,14 @@ export const api = {
   customers: () => request("/customers"),
   products: () => request("/products"),
   sizes: () => request("/sizes"),
-  trash: () => request("/trash"),
+  trash: (page = 1) => request(`/trash/page?page=${page}`),
   restoreTrash: (id) => request(`/trash/${id}/restore`, { method: "POST" }),
-  deleteTrash: (id) => request(`/trash/${id}`, { method: "DELETE" }),
-  clearTrash: () => request("/trash", { method: "DELETE" }),
+  purgeTrash: (ids) => request("/trash/purge", { method: "POST", body: { ids } }),
+  storageUsage: () => request("/maintenance/usage"),
+  bucketUsage: () => request("/maintenance/bucket"),
+  previewCleanup: (cutoff) => request(`/maintenance/completed?${new URLSearchParams({ cutoff })}`),
+  archiveCompleted: (cutoff, orderIds) => request("/maintenance/completed", { method: "POST", body: { cutoff, order_ids: orderIds } }),
+  retryFileCleanup: () => request("/maintenance/retry-files", { method: "POST" }),
   createOrder: (order) => request("/orders", { method: "POST", body: order }),
   createOrdersBulk: (orders) => request("/orders/bulk", { method: "POST", body: { orders } }),
   uploadAttachment,

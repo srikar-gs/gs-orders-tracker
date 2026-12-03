@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .config import today_local
@@ -118,3 +118,11 @@ class DeletedOrder(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     deleted_by: Mapped[str] = mapped_column(String(50), default="")
     deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    attachment_metadata: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+
+
+class PendingObjectDeletion(Base):
+    __tablename__ = "pending_object_deletions"
+
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)

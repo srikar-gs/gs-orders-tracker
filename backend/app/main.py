@@ -2,24 +2,27 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 import logging
 from pathlib import Path
+from threading import BoundedSemaphore
 from uuid import uuid4
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import case, delete, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func, or_, select, text
+from sqlalchemy.orm import Session, raiseload
 
 from .config import settings, today_local
 from .db import Base, SessionLocal, apply_lightweight_migrations, engine, get_db
 from .exporter import build_workbook
 from .images import make_webp_thumbnail
-from .models import DeletedOrder, Order, OrderAttachment, Profile
-from .schemas import BulkOrderCreate, DeletedOrderOut, LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, to_title_case
+from .models import DeletedOrder, Order, OrderAttachment, PendingObjectDeletion, Profile
+from .schemas import BulkOrderCreate, CleanupSelection, DeletedOrderOut, LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, TrashSelection, to_title_case
 from .security import make_token, read_token
 from .storage import configured as storage_configured, delete as delete_from_storage, upload as upload_to_storage, verify_bucket
+from .storage import bucket_usage, delete_batch
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 StatusFilter = Literal["all", "pending", "due_today", "overdue", "finished"]
@@ -42,6 +45,9 @@ FILE_SUFFIXES = {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
 }
 MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
+MAX_EXPORT_ORDERS = 5_000
+CLEANUP_BATCH = 50
+export_slot = BoundedSemaphore(1)
 
 
 def current_user(
@@ -66,6 +72,17 @@ api = APIRouter(prefix="/api")
 @api.get("/health")
 def health():
     return {"ok": True}  # liveness: suitable for an uptime pinger
+
+
+@api.get("/ready")
+def ready(db: Db):
+    """An upload outage should not restart a service that can still serve orders."""
+    try:
+        db.execute(select(1))
+    except Exception:
+        logger.exception("Database readiness check failed")
+        raise HTTPException(503, "The order database is unavailable.")
+    return {"ok": True}
 
 
 @api.get("/preflight")
@@ -153,6 +170,7 @@ def build_query(
     customer: str | None = None,
     customer_exact: bool = False,
     product: str | None = None,
+    product_exact: bool = False,
     product_size: str | None = None,
     order_type: Literal["new", "adjustment"] | None = None,
     priority: Literal["low", "medium", "high"] | None = None,
@@ -199,7 +217,10 @@ def build_query(
         stmt = stmt.where(func.lower(Order.customer_name) == customer.strip().lower())
     else:
         add_text_filter(Order.customer_name, customer)
-    add_text_filter(Order.product_name, product)
+    if product_exact and product and product.strip():
+        stmt = stmt.where(func.lower(Order.product_name) == product.strip().lower())
+    else:
+        add_text_filter(Order.product_name, product)
     add_text_filter(Order.product_size, product_size)
     if order_type:
         stmt = stmt.where(Order.order_type == order_type)
@@ -263,7 +284,9 @@ def list_orders_page(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 10,
     customer: str | None = None,
+    customer_exact: bool = False,
     product: str | None = None,
+    product_exact: bool = False,
     product_size: str | None = None,
     order_type: Literal["new", "adjustment"] | None = None,
     priority: Literal["low", "medium", "high"] | None = None,
@@ -282,7 +305,9 @@ def list_orders_page(
         status_filter,
         q,
         customer=customer,
+        customer_exact=customer_exact,
         product=product,
+        product_exact=product_exact,
         product_size=product_size,
         order_type=order_type,
         priority=priority,
@@ -310,6 +335,7 @@ def export_orders(
     customer: str | None = None,
     customer_exact: bool = False,
     product: str | None = None,
+    product_exact: bool = False,
     product_size: str | None = None,
     order_type: Literal["new", "adjustment"] | None = None,
     priority: Literal["low", "medium", "high"] | None = None,
@@ -321,16 +347,25 @@ def export_orders(
     eta_from: date | None = None,
     eta_to: date | None = None,
 ):
-    rows = db.scalars(build_query(
+    statement = build_query(
         status_filter, q, customer=customer, customer_exact=customer_exact, product=product,
-        product_size=product_size, order_type=order_type, priority=priority,
+        product_exact=product_exact, product_size=product_size, order_type=order_type, priority=priority,
         color=color, quantity_min=quantity_min, quantity_max=quantity_max,
         order_date_from=order_date_from, order_date_to=order_date_to,
         eta_from=eta_from, eta_to=eta_to,
-    )).all()
+    )
+    if not export_slot.acquire(blocking=False):
+        raise HTTPException(429, "An Excel export is already running. Try again in a moment.")
+    try:
+        rows = db.scalars(statement.options(raiseload(Order.attachments)).limit(MAX_EXPORT_ORDERS + 1)).all()
+        if len(rows) > MAX_EXPORT_ORDERS:
+            raise HTTPException(413, f"Excel exports are limited to {MAX_EXPORT_ORDERS:,} orders. Choose a smaller date range.")
+        workbook = build_workbook(rows)
+    finally:
+        export_slot.release()
     filename = f"orders-{today_local().isoformat()}.xlsx"
     return Response(
-        content=build_workbook(rows),
+        content=workbook,
         media_type=XLSX,
         headers={"Content-Disposition": f'attachment; filename="{filename}"', "X-Order-Count": str(len(rows))},
     )
@@ -362,13 +397,13 @@ def create_orders_bulk(body: BulkOrderCreate, user: User, db: Db):
 
 
 @api.post("/orders/{order_id}/attachments", response_model=OrderOut)
-async def upload_attachment(order_id: int, _: User, db: Db, file: UploadFile = File(...)):
+def upload_attachment(order_id: int, _: User, db: Db, file: UploadFile = File(...)):
     order = db.get(Order, order_id)
     if not order:
         raise HTTPException(404, "Order not found")
     if file.content_type not in FILE_TYPES:
         raise HTTPException(415, "Upload an image, PDF, text, Word, or Excel file.")
-    contents = await file.read(MAX_ATTACHMENT_BYTES + 1)
+    contents = file.file.read(MAX_ATTACHMENT_BYTES + 1)
     if not contents or len(contents) > MAX_ATTACHMENT_BYTES:
         raise HTTPException(413, "Files must be between 1 byte and 15 MB.")
     thumbnail_contents = None
@@ -414,6 +449,7 @@ def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
     if not order:
         raise HTTPException(404, "Order not found")
     changes = body.model_dump(exclude_unset=True)
+    finished_changed = changes.get("finished") is not None and changes["finished"] != order.finished
     width = changes.get("width_cm", order.width_cm)
     height = changes.get("height_cm", order.height_cm)
     if (width is None) != (height is None):
@@ -424,7 +460,7 @@ def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
         if value is None and key not in {"eta", "width_cm", "height_cm"}:
             continue
         setattr(order, key, value)
-    if "finished" in changes and changes["finished"] is not None:
+    if finished_changed:
         order.finished_at = datetime.now(timezone.utc) if changes["finished"] else None
     db.commit()
     db.refresh(order)
@@ -456,7 +492,78 @@ def archived_copy(order: Order, user: str) -> DeletedOrder:
         created_at=order.created_at,
         updated_at=order.updated_at,
         deleted_by=user,
+        attachment_metadata=[
+            {
+                "original_name": attachment.original_name,
+                "stored_name": attachment.stored_name,
+                "thumbnail_name": attachment.thumbnail_name,
+                "content_type": attachment.content_type,
+                "size": attachment.size,
+                "created_at": attachment.created_at.isoformat(),
+            }
+            for attachment in order.attachments
+        ],
     )
+
+
+@api.get("/maintenance/completed")
+def preview_cleanup(cutoff: date, _: User, db: Db):
+    conditions = (Order.finished.is_(True), Order.order_date <= cutoff)
+    total = db.scalar(select(func.count()).select_from(Order).where(*conditions))
+    orders = db.scalars(
+        select(Order).where(*conditions).options(raiseload(Order.attachments))
+        .order_by(Order.order_date, Order.id).limit(CLEANUP_BATCH)
+    ).all()
+    return {
+        "total": total,
+        "orders": [
+            {"id": order.id, "customer": order.customer_name, "product": order.product_name, "date": order.order_date}
+            for order in orders
+        ],
+    }
+
+
+@api.post("/maintenance/completed")
+def archive_completed(body: CleanupSelection, user: User, db: Db):
+    orders = db.scalars(select(Order).where(
+        Order.id.in_(body.order_ids), Order.finished.is_(True), Order.order_date <= body.cutoff,
+    ).order_by(Order.id).with_for_update()).all()
+    if len(orders) != len(set(body.order_ids)):
+        raise HTTPException(409, "The list changed. Preview the completed orders again before moving them.")
+    for order in orders:
+        db.add(archived_copy(order, user))
+        db.delete(order)
+    db.commit()
+    return {"moved": len(orders)}
+
+
+@api.get("/maintenance/usage")
+def storage_usage(_: User, db: Db):
+    postgres = db.get_bind().dialect.name == "postgresql"
+    if postgres:
+        database_bytes = db.scalar(text("SELECT pg_database_size(current_database())"))
+    else:
+        database_bytes = db.scalar(text("PRAGMA page_count")) * db.scalar(text("PRAGMA page_size"))
+    return {
+        "database_bytes": database_bytes,
+        "postgres": postgres,
+        "active_orders": db.scalar(select(func.count()).select_from(Order)),
+        "completed_orders": db.scalar(select(func.count()).select_from(Order).where(Order.finished.is_(True))),
+        "trash_orders": db.scalar(select(func.count()).select_from(DeletedOrder)),
+        "pending_files": db.scalar(select(func.count()).select_from(PendingObjectDeletion)),
+        "r2_configured": storage_configured(),
+    }
+
+
+@api.get("/maintenance/bucket")
+def measure_bucket(_: User):
+    if not storage_configured():
+        raise HTTPException(503, "Cloudflare R2 is not configured.")
+    try:
+        return bucket_usage()
+    except Exception:
+        logger.exception("Could not measure Cloudflare R2 storage")
+        raise HTTPException(503, "Could not read bucket usage. Check the R2 dashboard or try again.")
 
 
 @api.delete("/orders/{order_id}", status_code=204)
@@ -520,9 +627,27 @@ def list_trash(_: User, db: Db):
     return db.scalars(select(DeletedOrder).order_by(DeletedOrder.deleted_at.desc(), DeletedOrder.id.desc())).all()
 
 
+@api.get("/trash/page")
+def trash_page(_: User, db: Db, page: Annotated[int, Query(ge=1)] = 1):
+    total = db.scalar(select(func.count()).select_from(DeletedOrder))
+    orders = db.scalars(
+        select(DeletedOrder).order_by(DeletedOrder.deleted_at.desc(), DeletedOrder.id.desc())
+        .offset((page - 1) * CLEANUP_BATCH).limit(CLEANUP_BATCH)
+    ).all()
+    return {
+        "total": total,
+        "page_size": CLEANUP_BATCH,
+        "items": [
+            DeletedOrderOut.model_validate(order).model_dump()
+            | {"attachment_count": len(order.attachment_metadata or [])}
+            for order in orders
+        ],
+    }
+
+
 @api.post("/trash/{trash_id}/restore", response_model=OrderOut)
 def restore_from_trash(trash_id: int, _: User, db: Db):
-    archived = db.get(DeletedOrder, trash_id)
+    archived = db.get(DeletedOrder, trash_id, with_for_update=True)
     if not archived:
         raise HTTPException(404, "Deleted order not found")
     order = Order(
@@ -548,6 +673,10 @@ def restore_from_trash(trash_id: int, _: User, db: Db):
         created_at=archived.created_at,
         updated_at=archived.updated_at,
     )
+    for attachment in archived.attachment_metadata or []:
+        order.attachments.append(OrderAttachment(
+            **{**attachment, "created_at": datetime.fromisoformat(attachment["created_at"])}
+        ))
     db.add(order)
     db.delete(archived)
     db.commit()
@@ -555,20 +684,71 @@ def restore_from_trash(trash_id: int, _: User, db: Db):
     return order
 
 
+def queue_trash_purge(db: Session, orders: list[DeletedOrder]) -> None:
+    keys = {
+        attachment[field]
+        for order in orders
+        for attachment in order.attachment_metadata or []
+        for field in ("stored_name", "thumbnail_name")
+        if attachment.get(field)
+    }
+    db.add_all(PendingObjectDeletion(key=key) for key in keys)
+    for order in orders:
+        db.delete(order)
+    db.commit()
+
+
+def process_file_cleanup(db: Session) -> dict:
+    pending = db.scalars(
+        select(PendingObjectDeletion).order_by(PendingObjectDeletion.created_at, PendingObjectDeletion.key)
+        .limit(100).with_for_update(skip_locked=True)
+    ).all()
+    removed = 0
+    if pending:
+        try:
+            failed = delete_batch([item.key for item in pending])
+        except Exception:
+            logger.exception("File cleanup delayed. Objects stay queued for retry.")
+        else:
+            for item in pending:
+                if item.key not in failed:
+                    db.delete(item)
+                    removed += 1
+    db.commit()
+    return {"removed_files": removed, "pending_files": db.scalar(select(func.count()).select_from(PendingObjectDeletion))}
+
+
+@api.post("/maintenance/retry-files")
+def retry_file_cleanup(_: User, db: Db):
+    return process_file_cleanup(db)
+
+
+@api.post("/trash/purge")
+def purge_trash(body: TrashSelection, _: User, db: Db):
+    orders = db.scalars(select(DeletedOrder).where(DeletedOrder.id.in_(body.ids)).order_by(DeletedOrder.id).with_for_update()).all()
+    if len(orders) != len(set(body.ids)):
+        raise HTTPException(409, "Trash changed. Refresh the list and select the orders again.")
+    queue_trash_purge(db, orders)
+    return {"removed_orders": len(orders), **process_file_cleanup(db)}
+
+
 @api.delete("/trash/{trash_id}", status_code=204)
 def permanently_delete_trash(trash_id: int, _: User, db: Db):
-    archived = db.get(DeletedOrder, trash_id)
+    archived = db.get(DeletedOrder, trash_id, with_for_update=True)
     if not archived:
         raise HTTPException(404, "Deleted order not found")
-    db.delete(archived)
-    db.commit()
+    queue_trash_purge(db, [archived])
+    process_file_cleanup(db)
     return Response(status_code=204)
 
 
 @api.delete("/trash", status_code=204)
 def clear_trash(_: User, db: Db):
-    db.execute(delete(DeletedOrder))
-    db.commit()
+    orders = db.scalars(select(DeletedOrder).order_by(DeletedOrder.id).limit(CLEANUP_BATCH + 1).with_for_update()).all()
+    if len(orders) > CLEANUP_BATCH:
+        raise HTTPException(409, f"Trash has more than {CLEANUP_BATCH} orders. Delete one page at a time.")
+    queue_trash_purge(db, orders)
+    process_file_cleanup(db)
     return Response(status_code=204)
 
 
@@ -597,6 +777,14 @@ async def lifespan(_: FastAPI):
                 for name in settings.users:
                     db.add(Profile(name=to_title_case(name)))
                 db.commit()
+    if not storage_configured():
+        logger.warning("Cloudflare R2 is not configured. Order entry works, but reference uploads require R2 configuration.")
+    elif not settings.dev:
+        try:
+            await run_in_threadpool(verify_bucket)
+        except Exception:
+            logger.warning("Cloudflare R2 failed the startup check. Orders are available, but uploads may fail.", exc_info=True)
+    logger.info("Database startup checks complete. Use /api/preflight to verify database and file storage together.")
     yield
 
 

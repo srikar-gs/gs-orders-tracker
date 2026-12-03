@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowDown, ArrowUp, CircleHelp, Download, LogOut, MapPin, Phone, Search, SlidersHorizontal, Trash2, X } from "lucide-react"
 import LoginPage from "@/components/LoginPage"
+import FilterCombobox from "@/components/FilterCombobox"
 import OrderForm from "@/components/OrderForm"
+import StorageDialog from "@/components/StorageDialog"
 import OrderDetailDialog from "@/components/OrderDetailDialog"
 import ExportDialog, { emptyExportCriteria } from "@/components/ExportDialog"
 import OrdersTable from "@/components/OrdersTable"
@@ -38,7 +40,9 @@ function shouldShowWalkthrough(username) {
 function emptyTableFilters() {
   return {
     customer: "",
+    customer_exact: false,
     product: "",
+    product_exact: false,
     product_size: "",
     order_type: "",
     priority: "",
@@ -93,7 +97,10 @@ function Dashboard({ user, onLogout }) {
   const [editing, setEditing] = useState(null)
   const [orderToDelete, setOrderToDelete] = useState(null)
   const [trashOpen, setTrashOpen] = useState(false)
+  const [storageOpen, setStorageOpen] = useState(false)
   const [trashItems, setTrashItems] = useState([])
+  const [trashPage, setTrashPage] = useState(1)
+  const [trashPageCount, setTrashPageCount] = useState(1)
   const [trashLoading, setTrashLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
@@ -187,8 +194,8 @@ function Dashboard({ user, onLogout }) {
       onUploadProgress?.({ current: index + 1, total: files.length, name: file.name, percent: 0 })
       try {
         await api.uploadAttachment(order.id, file, (percent) => onUploadProgress?.({ current: index + 1, total: files.length, name: file.name, percent }))
-      } catch {
-        failedUploads.push(file.name)
+      } catch (err) {
+        failedUploads.push(`${file.name} (${err.message})`)
       }
     }
     loadSuggestions()
@@ -198,21 +205,24 @@ function Dashboard({ user, onLogout }) {
   }
 
   async function saveEdit(entry, onUploadProgress) {
-    await api.updateOrder(editing.id, entry.payload)
-    const failedUploads = []
+    const orderId = editing.id
+    let updated = await api.updateOrder(orderId, entry.payload)
+    const failures = []
     for (let index = 0; index < entry.images.length; index++) {
       const file = entry.images[index]
       onUploadProgress?.({ current: index + 1, total: entry.images.length, name: file.name, percent: 0 })
       try {
-        await api.uploadAttachment(editing.id, file, (percent) => onUploadProgress?.({ current: index + 1, total: entry.images.length, name: file.name, percent }))
-      } catch {
-        failedUploads.push(file.name)
+        updated = await api.uploadAttachment(orderId, file, (percent) => onUploadProgress?.({ current: index + 1, total: entry.images.length, name: file.name, percent }))
+      } catch (err) {
+        failures.push({ file, message: err.message })
       }
     }
-    setEditing(null)
+    setEditing(updated)
+    setOrders((items) => items.map((item) => item.id === orderId ? updated : item))
     loadSuggestions()
-    await load()
-    setNotice(failedUploads.length ? `Order saved; ${failedUploads.join(", ")} could not upload. Open the order to retry.` : "Order changes saved.")
+    void load()
+    if (!failures.length) setNotice("Order changes saved.")
+    return { failures }
   }
 
   async function toggleFinished(order) {
@@ -239,7 +249,7 @@ function Dashboard({ user, onLogout }) {
       await api.deleteOrder(orderToDelete.id)
       setOrderToDelete(null)
       if (editing?.id === orderToDelete.id) setEditing(null)
-      if (trashOpen) loadTrash()
+      if (trashOpen) await loadTrash()
       await load()
     } catch (err) {
       setError(err.message)
@@ -262,12 +272,18 @@ function Dashboard({ user, onLogout }) {
     }
   }
 
-  async function loadTrash() {
+  async function loadTrash(page = trashPage) {
     setTrashLoading(true)
     try {
-      setTrashItems(await api.trash())
-    } catch (err) {
-      setError(err.message)
+      let result = await api.trash(page)
+      const pageCount = Math.max(1, Math.ceil(result.total / result.page_size))
+      if (page > pageCount) {
+        page = pageCount
+        result = await api.trash(page)
+      }
+      setTrashItems(result.items)
+      setTrashPage(page)
+      setTrashPageCount(pageCount)
     } finally {
       setTrashLoading(false)
     }
@@ -275,7 +291,7 @@ function Dashboard({ user, onLogout }) {
 
   function openTrash() {
     setTrashOpen(true)
-    loadTrash()
+    loadTrash(1).catch((err) => setError(err.message))
   }
 
   async function restoreTrash(id) {
@@ -285,13 +301,9 @@ function Dashboard({ user, onLogout }) {
   }
 
   async function permanentlyDeleteTrash(ids) {
-    await Promise.all(ids.map((id) => api.deleteTrash(id)))
+    const result = await api.purgeTrash(ids)
     await loadTrash()
-  }
-
-  async function clearTrash() {
-    await api.clearTrash()
-    await loadTrash()
+    return result
   }
 
   function applyFilters(e) {
@@ -309,11 +321,13 @@ function Dashboard({ user, onLogout }) {
   }
 
   function removeFilter(key) {
-    setFilters((current) => ({ ...current, [key]: "" }))
-    setFilterDraft((current) => ({ ...current, [key]: "" }))
+    const cleared = { [key]: "" }
+    if (key === "customer" || key === "product") cleared[`${key}_exact`] = false
+    setFilters((current) => ({ ...current, ...cleared }))
+    setFilterDraft((current) => ({ ...current, ...cleared }))
   }
 
-  const activeFilterCount = Object.values(filters).filter(Boolean).length
+  const activeFilterCount = Object.keys(FILTER_LABELS).filter((key) => filters[key]).length
 
   function signOut() {
     clearSession()
@@ -330,7 +344,7 @@ function Dashboard({ user, onLogout }) {
       <header className="border-b border-sky-800 bg-gradient-to-r from-slate-950 via-[#123760] to-[#17648e] text-white shadow-lg shadow-sky-950/10">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-4 sm:py-4">
           <div className="flex min-w-0 items-center gap-3">
-            <img src="/gs-logo.jpg" alt="Graphic Solutions logo" className="size-12 shrink-0 rounded-xl bg-white p-1 object-contain shadow-md ring-1 ring-white/30 sm:size-16" />
+            <img src="/gs-logo.jpg" alt="Graphic Solutions logo" className="size-12 shrink-0 rounded-xl bg-white p-0.5 object-contain shadow-md ring-1 ring-white/30 sm:size-16" />
             <div>
               <h1 className="text-lg leading-tight font-bold tracking-tight sm:text-2xl">Graphic Solutions</h1>
               <p className="mt-0.5 text-[11px] font-semibold tracking-[0.2em] text-cyan-200 uppercase">Worklist</p>
@@ -341,6 +355,9 @@ function Dashboard({ user, onLogout }) {
             <div className="max-w-md text-left text-[11px] leading-relaxed text-sky-100/80"><p><MapPin className="mr-1 inline size-3 text-cyan-300" />Srinivas Gadiraju, 43-105-06, C/O M.V. Ramarao, P&amp;T Colony, Ajith Singh Nagar, Vijayawada – 520015</p><p className="mt-0.5 whitespace-nowrap"><Phone className="mr-1 inline size-3 text-cyan-300" />+91 9849086887</p></div>
           </div>
           <div data-tour="top-actions" className="ml-auto flex items-center gap-1">
+            <Button variant="ghost" size="sm" className="text-white hover:bg-white/15 hover:text-white" onClick={() => setStorageOpen(true)}>
+              Storage
+            </Button>
             <Button variant="ghost" size="sm" className="text-white hover:bg-white/15 hover:text-white" onClick={() => setWalkthroughOpen(true)} aria-label="Open walkthrough">
               <CircleHelp />
               <span className="hidden sm:inline">Guide</span>
@@ -360,13 +377,13 @@ function Dashboard({ user, onLogout }) {
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-[1440px] gap-6 p-4 lg:grid-cols-[24rem_1fr] lg:items-start">
-        <Card data-tour="new-order" className="overflow-hidden border-t-4 border-t-cyan-500 bg-white/95 shadow-lg shadow-slate-900/5 lg:sticky lg:top-4">
+      <main className="mx-auto grid max-w-[1440px] grid-cols-[minmax(0,1fr)] gap-6 p-4 lg:grid-cols-[24rem_minmax(0,1fr)] lg:items-start">
+        <Card data-tour="new-order" className="min-w-0 border-t-4 border-t-cyan-500 bg-white/95 shadow-lg shadow-slate-900/5 lg:sticky lg:top-4">
           <CardHeader>
             <CardTitle className="text-xl">New order</CardTitle>
             <p className="text-xs text-muted-foreground">Capture the details and add references.</p>
           </CardHeader>
-          <CardContent>
+          <CardContent className="min-w-0 px-4 sm:px-6">
             <OrderForm customers={customers} products={products} sizes={sizes} onSubmit={createOrder} />
           </CardContent>
         </Card>
@@ -421,12 +438,8 @@ function Dashboard({ user, onLogout }) {
               <form onSubmit={applyFilters} className="grid gap-4 rounded-xl border border-sky-200 bg-sky-50/70 p-3 shadow-inner sm:p-4">
                 <div><h3 className="text-sm font-semibold text-slate-800">Narrow the worklist</h3><p className="mt-0.5 text-xs text-muted-foreground">Combine any fields, then apply them to the list.</p></div>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  <FilterField label="Customer">
-                    <Input value={filterDraft.customer} onChange={(e) => setFilterDraft((v) => ({ ...v, customer: e.target.value }))} placeholder="Any customer" />
-                  </FilterField>
-                  <FilterField label="Product">
-                    <Input value={filterDraft.product} onChange={(e) => setFilterDraft((v) => ({ ...v, product: e.target.value }))} placeholder="Any product" />
-                  </FilterField>
+                  <FilterCombobox label="Customer" placeholder="Any customer" options={customers} value={filterDraft.customer} onChange={(customer, selected) => setFilterDraft((draft) => ({ ...draft, customer, customer_exact: selected }))} />
+                  <FilterCombobox label="Product" placeholder="Any product" options={products} value={filterDraft.product} onChange={(product, selected) => setFilterDraft((draft) => ({ ...draft, product, product_exact: selected }))} />
                   <FilterField label="Size">
                     <Input value={filterDraft.product_size} onChange={(e) => setFilterDraft((v) => ({ ...v, product_size: e.target.value }))} placeholder="Any size" />
                   </FilterField>
@@ -472,7 +485,7 @@ function Dashboard({ user, onLogout }) {
                 </div>
               </form>
             )}
-            {activeFilterCount > 0 && <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-xs font-semibold text-slate-600">Active:</span>{Object.entries(filters).filter(([, value]) => value !== "").map(([key, value]) => <button key={key} type="button" onClick={() => removeFilter(key)} aria-label={`Remove ${FILTER_LABELS[key]} filter`} className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-1 text-xs text-sky-800 transition-colors hover:bg-sky-100">{FILTER_LABELS[key]}: {value}<X className="size-3" /></button>)}</div>}
+            {activeFilterCount > 0 && <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-xs font-semibold text-slate-600">Active:</span>{Object.entries(filters).filter(([key, value]) => FILTER_LABELS[key] && value).map(([key, value]) => <button key={key} type="button" onClick={() => removeFilter(key)} aria-label={`Remove ${FILTER_LABELS[key]} filter`} className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-white px-2.5 py-1 text-xs text-sky-800 transition-colors hover:bg-sky-100">{FILTER_LABELS[key]}: {value}<X className="size-3" /></button>)}</div>}
           </div>
 
           {error && (
@@ -487,7 +500,8 @@ function Dashboard({ user, onLogout }) {
           <OrdersTable
             orders={orders}
             filter={filter}
-            searching={q !== ""}
+            groupByMonth={sortBy === "order_date" || (sortBy === "default" && filter !== "all" && filter !== "finished")}
+            searching={q !== "" || activeFilterCount > 0}
             loading={loading}
             onToggle={toggleFinished}
             onPreview={setEditing}
@@ -532,7 +546,7 @@ function Dashboard({ user, onLogout }) {
         onSave={saveEdit}
         onDelete={(order) => { setEditing(null); setOrderToDelete(order) }}
       />
-      <ExportDialog open={exportOpen} onOpenChange={setExportOpen} values={exportCriteria} onChange={setExportCriteria} customers={customers} onExport={exportExcel} busy={exporting} />
+      <ExportDialog open={exportOpen} onOpenChange={setExportOpen} values={exportCriteria} onChange={setExportCriteria} customers={customers} products={products} onExport={exportExcel} busy={exporting} />
       {notice && <div className={`fixed right-4 bottom-4 z-[110] flex max-w-[calc(100%-2rem)] items-center gap-2 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg ${notice.includes("could not upload") ? "border-amber-200 bg-amber-50 text-amber-950" : "border-emerald-200 bg-emerald-50 text-emerald-900"}`} role="status"><span className={`inline-flex size-5 shrink-0 items-center justify-center rounded-full text-xs text-white ${notice.includes("could not upload") ? "bg-amber-600" : "bg-emerald-600"}`}>{notice.includes("could not upload") ? "!" : "✓"}</span><span className="break-words">{notice}</span><button type="button" aria-label="Dismiss notification" className="ml-1 text-current/70 hover:text-current" onClick={() => setNotice("")}>×</button></div>}
 
       <ConfirmDialog
@@ -548,10 +562,17 @@ function Dashboard({ user, onLogout }) {
         onOpenChange={setTrashOpen}
         items={trashItems}
         loading={trashLoading}
+        page={trashPage}
+        pageCount={trashPageCount}
+        onPageChange={loadTrash}
         onRestore={restoreTrash}
         onDeleteSelected={permanentlyDeleteTrash}
-        onClearAll={clearTrash}
       />
+      {storageOpen && <StorageDialog
+        onClose={() => setStorageOpen(false)}
+        onOpenTrash={() => { setStorageOpen(false); openTrash() }}
+        onOrdersChanged={async () => { loadSuggestions(); await load() }}
+      />}
       <WalkthroughDialog open={walkthroughOpen} onOpenChange={setWalkthroughOpen} onFinish={finishWalkthrough} />
     </div>
   )

@@ -31,6 +31,7 @@ function ReferenceCard({ file, onPreview }) {
 
 export default function OrderDetailDialog({ order, open, onOpenChange, customers, products, sizes, onSave, onDelete }) {
   const [editing, setEditing] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [preview, setPreview] = useState(null)
   if (!order) return null
 
@@ -38,7 +39,25 @@ export default function OrderDetailDialog({ order, open, onOpenChange, customers
   const dimensions = order.width_cm && order.height_cm ? `${order.width_cm} × ${order.height_cm} CM` : order.product_size
   const initials = order.customer_name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()
   const priorityStyle = order.priority === "high" ? "bg-rose-100 text-rose-800" : order.priority === "low" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
-  const close = (value) => { if (!value) { setEditing(false); setPreview(null) } onOpenChange(value) }
+  function close(value) {
+    if (!value && saving) return
+    if (!value) {
+      setEditing(false)
+      setPreview(null)
+    }
+    onOpenChange(value)
+  }
+
+  async function save(entry, reportProgress) {
+    setSaving(true)
+    try {
+      const result = await onSave(entry, reportProgress)
+      if (!result.failures.length) setEditing(false)
+      return result
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return <Dialog open={open} onOpenChange={close}>
     <DialogContent className="p-0 sm:max-w-4xl" closeClassName="text-white">
@@ -53,14 +72,21 @@ export default function OrderDetailDialog({ order, open, onOpenChange, customers
           {!editing && <div className="mt-5 flex flex-wrap items-center justify-between gap-3"><div className="flex flex-wrap gap-2"><span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold ${order.finished ? "bg-emerald-100 text-emerald-800" : "bg-white/15 text-white"}`}>{order.finished ? <Check className="size-3.5" /> : <Clock3 className="size-3.5" />}{order.finished ? "Done" : "Pending"}</span><span className={`rounded-full px-3 py-1 text-xs font-semibold capitalize ${priorityStyle}`}>{order.priority} priority</span><span className="rounded-full bg-white/15 px-3 py-1 text-xs font-medium capitalize text-white">{order.order_type}</span></div><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => setEditing(true)}><Pencil /> Edit</Button><Button size="sm" variant="destructive" onClick={() => onDelete(order)}><Trash2 /> Delete</Button></div></div>}
         </div>
 
-        {editing ? <div className="mx-auto max-w-2xl p-5 sm:p-7"><Button variant="ghost" size="sm" className="mb-4" onClick={() => setEditing(false)}>← Back to details</Button><OrderForm key={order.id} initial={order} customers={customers} products={products} sizes={sizes} onSubmit={async (entry, reportProgress) => { await onSave(entry, reportProgress); setEditing(false) }} submitLabel="Save changes" /></div> : <div className="grid gap-4 bg-slate-50/70 p-4 sm:p-6">
+        {editing ? (
+          <div className="mx-auto max-w-2xl p-5 sm:p-7">
+            <Button variant="ghost" size="sm" className="mb-4" disabled={saving} onClick={() => setEditing(false)}>← Back to details</Button>
+            <OrderForm key={order.id} initial={order} customers={customers} products={products} sizes={sizes} onSubmit={save} submitLabel="Save changes" />
+          </div>
+        ) : <div className="grid gap-4 bg-slate-50/70 p-4 sm:p-6">
           <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
             <section className="rounded-xl border bg-white p-4 shadow-xs"><h3 className="flex items-center gap-2 border-b pb-3 text-sm font-semibold"><Package className="size-4 text-primary" /> Order details</h3><dl className="grid grid-cols-2 gap-x-4"><Info label="Customer" value={order.customer_name} /><Info label="Product" value={order.product_name} /><Info label="Order code" value={order.order_code} /><Info label="Type" value={order.order_type === "adjustment" ? `Adjustment${order.adjustment_kind ? ` · ${order.adjustment_kind}` : ""}` : "New order"} /><Info label="Dimensions" value={dimensions} /><Info label="Quantity" value={order.quantity} /></dl></section>
             <div className="grid gap-4"><section className="rounded-xl border bg-white p-4 shadow-xs"><h3 className="flex items-center gap-2 border-b pb-3 text-sm font-semibold"><CalendarDays className="size-4 text-primary" /> Schedule</h3><dl className="grid grid-cols-2 gap-x-4"><Info label="Ordered" value={formatDay(order.order_date)} /><Info label="Due" value={order.eta ? formatDay(order.eta) : null} /><Info label="Status" value={order.finished ? "Done" : "Pending"} /><Info label="Entered by" value={order.created_by} /></dl></section><section className="rounded-xl border bg-white p-4 shadow-xs"><h3 className="flex items-center gap-2 border-b pb-3 text-sm font-semibold"><Printer className="size-4 text-primary" /> Production</h3><dl className="grid grid-cols-3 gap-x-3"><Info label="Priority" value={<span className="capitalize">{order.priority}</span>} /><Info label="Colors" value={order.color} /><Info label="UV" value={order.uv ? "Yes" : "No"} /></dl></section></div>
           </div>
           <div className={`grid gap-4 ${order.order_type === "adjustment" ? "sm:grid-cols-2" : ""}`}><NotesCard key={`${order.id}-notes`} title="Order notes" text={orderNotes} />{order.order_type === "adjustment" && <NotesCard key={`${order.id}-adjustment`} title="Adjustment details" text={adjustmentNotes} />}</div>
-          <section className="rounded-xl border bg-white p-4 shadow-xs"><div className="mb-3 flex items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold"><ImageIcon className="size-4 text-primary" /> Reference images & files</h3><span className="text-xs text-muted-foreground">{order.attachments?.length || 0} attached</span></div>{order.attachments?.length ? <div className="grid gap-2 sm:grid-cols-2">{order.attachments.map((file) => <ReferenceCard key={file.id} file={file} onPreview={setPreview} />)}</div> : <p className="rounded-lg border border-dashed bg-slate-50 px-4 py-6 text-center text-sm text-muted-foreground">No references attached to this order.</p>}</section>
         </div>}
+        <div className="bg-slate-50/70 px-4 pb-4 sm:px-6 sm:pb-6">
+          <section className="rounded-xl border bg-white p-4 shadow-xs"><div className="mb-3 flex items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold"><ImageIcon className="size-4 text-primary" /> Reference images & files</h3><span className="text-xs text-muted-foreground">{order.attachments?.length || 0} attached</span></div>{order.attachments?.length ? <div className="grid gap-2 sm:grid-cols-2">{order.attachments.map((file) => <ReferenceCard key={file.id} file={file} onPreview={setPreview} />)}</div> : <p className="rounded-lg border border-dashed bg-slate-50 px-4 py-6 text-center text-sm text-muted-foreground">No references attached to this order.</p>}</section>
+        </div>
       </div>
       <AttachmentViewer attachment={preview} onClose={() => setPreview(null)} />
     </DialogContent>

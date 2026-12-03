@@ -32,12 +32,13 @@ def clean_orders(request):
     """Empty active and archived orders before every API test."""
     if "client" in request.fixturenames:
         from app.db import SessionLocal
-        from app.models import DeletedOrder, Order, OrderAttachment
+        from app.models import DeletedOrder, Order, OrderAttachment, PendingObjectDeletion
 
         with SessionLocal() as db:
             db.query(OrderAttachment).delete()
             db.query(DeletedOrder).delete()
             db.query(Order).delete()
+            db.query(PendingObjectDeletion).delete()
             db.commit()
     yield
 

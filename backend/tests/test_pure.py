@@ -81,6 +81,22 @@ def test_excel_export_round_trip():
     assert row2[11] is None and row2[8] == "No" and row2[9] == "New" and row2[13] == "Yes"
 
 
+def test_oversized_image_is_rejected_before_decoding(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app import images
+
+    source = MagicMock()
+    source.width, source.height = 5_001, 5_000
+    opened = MagicMock()
+    opened.__enter__.return_value = source
+    monkeypatch.setattr(images.Image, "open", lambda _: opened)
+
+    with pytest.raises(ValueError, match="25 megapixels"):
+        images.make_webp_thumbnail(b"unused")
+    source.thumbnail.assert_not_called()
+
+
 def test_excel_export_with_no_orders():
     ws = load_workbook(BytesIO(build_workbook([]))).active
     assert ws.max_row == 1

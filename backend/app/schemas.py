@@ -154,6 +154,15 @@ class BulkOrderCreate(BaseModel):
     orders: list[OrderCreate] = Field(min_length=1, max_length=50)
 
 
+class CleanupSelection(BaseModel):
+    cutoff: date
+    order_ids: list[int] = Field(min_length=1, max_length=50)
+
+
+class TrashSelection(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=50)
+
+
 class OrdersPage(BaseModel):
     """One page of orders, without changing the existing /orders response."""
 
