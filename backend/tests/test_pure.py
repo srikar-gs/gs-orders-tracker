@@ -120,3 +120,85 @@ def test_oversized_image_is_rejected_before_decoding(monkeypatch):
 def test_excel_export_with_no_orders():
     ws = load_workbook(BytesIO(build_workbook([]))).active
     assert ws.max_row == 1
+
+
+def test_excel_export_includes_new_workflow_columns():
+    order = SimpleNamespace(
+        order_date=date(2026, 12, 8),
+        customer_name="Srihari Traders",
+        brand="Airtel Business",
+        product_name="Visiting Cards",
+        order_code="VC-104",
+        product_size="9 × 5.4 cm",
+        color="4 Col",
+        priority="high",
+        uv=True,
+        order_type="new",
+        quantity=500,
+        eta=date(2026, 12, 10),
+        prices_address_logos="₹2,400 · Benz Circle",
+        details="350gsm matte",
+        finished=True,
+        created_by="Srikar",
+        status="done",
+        assigned_to=["Ramesh", "Srikar"],
+        working_notes="Lamination done",
+        hold_reason="",
+        delivery_date=date(2026, 12, 9),
+        delivered_by=["Srinivas", "Ramesh"],
+        delivery_notes="Handed to branch manager",
+        gs_code="GS26A04",
+    )
+    ws = load_workbook(BytesIO(build_workbook([order]))).active
+    headers = [c.value for c in ws[1]]
+    assert headers[4] == "Product code"
+    assert headers[15:] == [
+        "Brand", "Prices / Address / Logos", "Status", "Assigned to",
+        "Working notes", "Hold reason", "Delivery date", "Delivered by",
+        "Delivery notes", "GS Code",
+    ]
+    row = [c.value for c in ws[2]]
+    assert row[15] == "Airtel Business"
+    assert row[16] == "₹2,400 · Benz Circle"
+    assert row[17] == "Done"
+    assert row[18] == "Ramesh, Srikar"
+    assert row[19] == "Lamination done"
+    assert ws[2][21].value.date() == date(2026, 12, 9)
+    assert row[22] == "Srinivas, Ramesh"
+    assert row[23] == "Handed to branch manager"
+    assert row[24] == "GS26A04"
+
+
+def test_legacy_migration_backfills_status_product_unit_and_empty_lists(monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    from app import db
+
+    engine = create_engine("sqlite://")
+    monkeypatch.setattr(db, "engine", engine)
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE orders (id INTEGER PRIMARY KEY, width_cm FLOAT, finished BOOLEAN)"))
+        connection.execute(text("CREATE TABLE deleted_orders (id INTEGER PRIMARY KEY, width_cm FLOAT, finished BOOLEAN)"))
+        connection.execute(text("INSERT INTO orders (id, width_cm, finished) VALUES (1, 60.0, 1), (2, NULL, 0)"))
+        connection.execute(text("INSERT INTO deleted_orders (id, width_cm, finished) VALUES (1, 30.0, 0)"))
+
+    db.apply_lightweight_migrations()
+    db.apply_lightweight_migrations()
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT id, status, product_unit, assigned_to, delivered_by FROM orders ORDER BY id")).all()
+        assert rows == [
+            (1, "done", "cm", "[]", "[]"),
+            (2, "pending", None, "[]", "[]"),
+        ]
+        deleted = connection.execute(text("SELECT id, status, product_unit, assigned_to FROM deleted_orders")).one()
+        assert deleted == (1, "pending", "cm", "[]")
+
+
+def test_sanitize_useful_html_strips_scripts_and_preserves_tables():
+    from app.main import sanitize_useful_html
+
+    raw = '<p>Rates <b>2026</b></p><script>alert(1)</script><table><tr><th colspan="2">Sheet</th></tr><tr><td>Card</td><td>30x45 cm</td></tr></table>'
+    clean_html, plain_text = sanitize_useful_html(raw)
+    assert "<script>" not in clean_html and "alert" not in clean_html
+    assert "<table>" in clean_html and '<th colspan="2">Sheet</th>' in clean_html
+    assert "Rates 2026" in plain_text and "Card 30x45 cm" in plain_text

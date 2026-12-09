@@ -199,15 +199,20 @@ def test_patch_edit_and_clear_eta(client, auth):
 
 def test_dimensions_edit_and_trash_restore(client, auth):
     order = make(client, auth, width_cm=60, height_cm=90)
-    assert order["product_size"] == "60 × 90 CM"
+    assert order["product_size"] == "60 × 90 cm"
+    assert order["product_unit"] == "cm"
     patched = client.patch(f"/api/orders/{order['id']}", json={"width_cm": 75}, headers=auth)
     assert patched.status_code == 200
-    assert patched.json()["product_size"] == "75 × 90 CM"
+    assert patched.json()["product_size"] == "75 × 90 cm"
+    unit_changed = client.patch(f"/api/orders/{order['id']}", json={"product_unit": "in"}, headers=auth)
+    assert unit_changed.status_code == 200
+    assert unit_changed.json()["product_unit"] == "in"
+    assert unit_changed.json()["product_size"] == "75 × 90 in"
     assert client.delete(f"/api/orders/{order['id']}", headers=auth).status_code == 204
     archived = client.get("/api/trash", headers=auth).json()[0]
-    assert (archived["width_cm"], archived["height_cm"]) == (75, 90)
+    assert (archived["width_cm"], archived["height_cm"], archived["product_unit"]) == (75, 90, "in")
     restored = client.post(f"/api/trash/{archived['id']}/restore", headers=auth).json()
-    assert (restored["width_cm"], restored["height_cm"]) == (75, 90)
+    assert (restored["width_cm"], restored["height_cm"], restored["product_unit"]) == (75, 90, "in")
 
 
 def test_patch_and_delete_unknown_order(client, auth):
@@ -259,10 +264,20 @@ def test_product_and_size_suggestions(client, auth):
 def test_stats(client, auth):
     today = today_local()
     make(client, auth, eta=(today - timedelta(days=1)).isoformat())
-    make(client, auth, eta=today.isoformat())
+    working = make(client, auth, eta=today.isoformat())
+    client.patch(f"/api/orders/{working['id']}", json={"status": "working", "assigned_to": ["Alice"]}, headers=auth)
+    held = make(client, auth)
+    client.patch(f"/api/orders/{held['id']}", json={"status": "hold", "hold_reason": "Logo needed"}, headers=auth)
     finished = make(client, auth, eta=today.isoformat())
     client.patch(f"/api/orders/{finished['id']}", json={"finished": True}, headers=auth)
-    assert client.get("/api/stats", headers=auth).json() == {"open_orders": 2, "due_today": 1, "overdue": 1}
+    assert client.get("/api/stats", headers=auth).json() == {
+        "open_orders": 3,
+        "pending_orders": 1,
+        "working_orders": 1,
+        "hold_orders": 1,
+        "due_today": 1,
+        "overdue": 1,
+    }
 
 
 def test_export_xlsx(client, auth):
@@ -454,3 +469,221 @@ def test_bulk_orders_and_preflight(client, auth, monkeypatch):
     result = client.post("/api/orders/bulk", json=payload, headers=auth)
     assert result.status_code == 201 and [item["customer_name"] for item in result.json()] == ["One", "Two"]
     assert client.get("/api/preflight").json()["ok"] is True
+
+
+def test_brand_product_unit_prices_and_gs_code(client, auth):
+    order = make(
+        client,
+        auth,
+        brand="  Airtel   Business ",
+        width_cm=10,
+        height_cm=15,
+        product_unit="in",
+        prices_address_logos="₹2,400 · Benz Circle branch",
+        gs_code="GS26A04",
+    )
+    assert order["brand"] == "Airtel Business"
+    assert order["product_unit"] == "in"
+    assert order["product_size"] == "10 × 15 in"
+    assert order["prices_address_logos"] == "₹2,400 · Benz Circle branch"
+    assert order["gs_code"] == "GS26A04"
+
+    make(client, auth, brand="ITC")
+    make(client, auth, brand="airtel business")
+    assert client.get("/api/brands", headers=auth).json() == ["airtel business", "ITC"]
+
+    # Brand filter + search
+    page = client.get("/api/orders/page", params={"status": "all", "brand": "ITC"}, headers=auth).json()
+    assert page["total"] == 1 and page["items"][0]["brand"] == "ITC"
+
+    # GS Code hidden from pending search, searchable in done/finished
+    assert client.get("/api/orders", params={"status": "pending", "q": "GS26A04"}, headers=auth).json() == []
+    client.patch(f"/api/orders/{order['id']}", json={"status": "done"}, headers=auth)
+    done_hits = client.get("/api/orders", params={"status": "done", "q": "GS26A04"}, headers=auth).json()
+    assert [o["id"] for o in done_hits] == [order["id"]]
+
+    # Invalid GS code punctuation rejected
+    bad_gs = client.post("/api/orders", json={"customer_name": "Test", "gs_code": "GS@123!"}, headers=auth)
+    assert bad_gs.status_code == 422
+
+
+def test_working_hold_done_lists_and_snapshot_isolation(client, auth):
+    # Cannot transition to working without at least one assignee
+    order = make(client, auth, customer_name="Srihari Traders")
+    assert client.patch(f"/api/orders/{order['id']}", json={"status": "working", "assigned_to": []}, headers=auth).status_code == 422
+
+    # Create a temporary profile, assign snapshot to order, then rename & delete profile
+    created_prof = client.post("/api/profiles", json={"name": "Ramesh Temp"})
+    assert created_prof.status_code == 201
+    temp_id = [p["id"] for p in client.get("/api/profiles").json() if p["name"] == "Ramesh Temp"][0]
+
+    working = client.patch(
+        f"/api/orders/{order['id']}",
+        json={"status": "working", "assigned_to": ["Ramesh Temp", "Alice", "ramesh temp"], "working_notes": "Cutting & UV"},
+        headers=auth,
+    ).json()
+    assert working["status"] == "working"
+    assert working["assigned_to"] == ["Ramesh Temp", "Alice"]
+    assert working["working_notes"] == "Cutting & UV"
+    assert working["finished"] is False
+
+    # Renaming or deleting the profile must NOT change existing order's plain-text snapshot
+    client.patch(f"/api/profiles/{temp_id}", json={"name": "Ramesh New"})
+    client.delete(f"/api/profiles/{temp_id}")
+    fetched = client.get("/api/orders", params={"status": "working"}, headers=auth).json()
+    assert len(fetched) == 1 and fetched[0]["assigned_to"] == ["Ramesh Temp", "Alice"]
+
+    # Hold transition
+    held = client.patch(
+        f"/api/orders/{order['id']}",
+        json={"status": "hold", "hold_reason": "Awaiting client logo"},
+        headers=auth,
+    ).json()
+    assert held["status"] == "hold" and held["hold_reason"] == "Awaiting client logo"
+    assert [o["id"] for o in client.get("/api/orders", params={"status": "hold"}, headers=auth).json()] == [order["id"]]
+
+    # Done transition with delivered_by, delivery_date, delivery_notes, gs_code
+    delivery_day = today_local().isoformat()
+    done = client.patch(
+        f"/api/orders/{order['id']}",
+        json={
+            "status": "done",
+            "delivery_date": delivery_day,
+            "delivered_by": ["Alice", "Bob"],
+            "delivery_notes": "Sent via courier",
+            "gs_code": "GS26B99",
+        },
+        headers=auth,
+    ).json()
+    assert done["status"] == "done" and done["finished"] is True
+    assert done["delivery_date"] == delivery_day
+    assert done["delivered_by"] == ["Alice", "Bob"]
+    assert done["delivery_notes"] == "Sent via courier"
+    assert done["gs_code"] == "GS26B99"
+
+    # Trash archive & restore preserves all new fields & lists
+    assert client.delete(f"/api/orders/{order['id']}", headers=auth).status_code == 204
+    archived = client.get("/api/trash", headers=auth).json()[0]
+    assert archived["assigned_to"] == ["Ramesh Temp", "Alice"]
+    assert archived["delivered_by"] == ["Alice", "Bob"]
+    assert archived["working_notes"] == "Cutting & UV"
+    assert archived["hold_reason"] == "Awaiting client logo"
+    assert archived["delivery_notes"] == "Sent via courier"
+    assert archived["gs_code"] == "GS26B99"
+
+    restored = client.post(f"/api/trash/{archived['id']}/restore", headers=auth).json()
+    assert restored["assigned_to"] == ["Ramesh Temp", "Alice"]
+    assert restored["delivered_by"] == ["Alice", "Bob"]
+    assert restored["delivery_date"] == delivery_day
+    assert restored["gs_code"] == "GS26B99"
+
+
+def test_bulk_status_bulk_delete_and_legacy_empty_lists(client, auth):
+    from sqlalchemy import text
+    from app.db import SessionLocal
+
+    o1 = make(client, auth, customer_name="Bulk One")
+    o2 = make(client, auth, customer_name="Bulk Two")
+
+    # Reject bulk working without assignees
+    assert client.post(
+        "/api/orders/bulk-status",
+        json={"ids": [o1["id"], o2["id"]], "status": "working", "assigned_to": []},
+        headers=auth,
+    ).status_code == 422
+
+    # Bulk working
+    res = client.post(
+        "/api/orders/bulk-status",
+        json={
+            "ids": [o1["id"], o2["id"]],
+            "status": "working",
+            "assigned_to": ["Alice", "Bob"],
+            "working_notes": "Batch press run",
+        },
+        headers=auth,
+    )
+    assert res.status_code == 200
+    assert all(item["status"] == "working" and item["assigned_to"] == ["Alice", "Bob"] for item in res.json())
+
+    # Bulk done (gs_code is ignored in bulk)
+    delivery_day = today_local().isoformat()
+    done_res = client.post(
+        "/api/orders/bulk-status",
+        json={
+            "ids": [o1["id"], o2["id"]],
+            "status": "done",
+            "delivery_date": delivery_day,
+            "delivered_by": ["Bob"],
+            "delivery_notes": "Dispatched together",
+            "gs_code": "SHOULD-NOT-SET",
+        },
+        headers=auth,
+    )
+    assert done_res.status_code == 200
+    assert all(
+        item["status"] == "done"
+        and item["delivered_by"] == ["Bob"]
+        and item["delivery_notes"] == "Dispatched together"
+        and item["gs_code"] == ""
+        for item in done_res.json()
+    )
+
+    # Simulate legacy empty/NULL list values directly in SQL and confirm loading succeeds
+    with SessionLocal() as db:
+        db.execute(text("UPDATE orders SET assigned_to = '', delivered_by = NULL WHERE id = :id"), {"id": o1["id"]})
+        db.commit()
+    loaded = client.get("/api/orders/page", params={"status": "done"}, headers=auth).json()["items"]
+    legacy_row = [item for item in loaded if item["id"] == o1["id"]][0]
+    assert legacy_row["assigned_to"] == [] and legacy_row["delivered_by"] == []
+
+    # Bulk delete moves safely to Trash
+    del_res = client.post("/api/orders/bulk-delete", json={"ids": [o1["id"], o2["id"]]}, headers=auth)
+    assert del_res.status_code == 200 and del_res.json() == {"deleted": 2}
+    assert client.get("/api/orders", params={"status": "all"}, headers=auth).json() == []
+    assert len(client.get("/api/trash", headers=auth).json()) == 2
+
+
+def test_contacts_directory_and_useful_info(client, auth):
+    c1 = client.post(
+        "/api/contacts",
+        json={"name": "  srihari   traders ", "phone": "+91 9849011223", "email": "orders@srihari.in", "address": "Benz Circle", "notes": "GST ready"},
+        headers=auth,
+    )
+    assert c1.status_code == 201 and c1.json()["name"] == "Srihari Traders"
+    cid = c1.json()["id"]
+
+    client.post("/api/contacts", json={"name": "Balaji Jewellers", "phone": "9440177889"}, headers=auth)
+    assert [c["name"] for c in client.get("/api/contacts", params={"q": "benz"}, headers=auth).json()] == ["Srihari Traders"]
+
+    patched = client.patch(f"/api/contacts/{cid}", json={"phone": "9999988888", "notes": "Updated"}, headers=auth)
+    assert patched.status_code == 200 and patched.json()["phone"] == "9999988888"
+    assert client.delete(f"/api/contacts/{cid}", headers=auth).status_code == 204
+    assert [c["name"] for c in client.get("/api/contacts", headers=auth).json()] == ["Balaji Jewellers"]
+
+    # Useful info CRUD, HTML table search, sanitization, and pagination
+    u1 = client.post(
+        "/api/useful-info",
+        json={
+            "title": "Board Rates",
+            "content_html": "<p>Bleed 0.5 cm</p><script>alert(1)</script><table><tr><td>Sunboard 5mm</td><td>48x96 in</td></tr></table>",
+        },
+        headers=auth,
+    )
+    assert u1.status_code == 201
+    uid = u1.json()["id"]
+    assert "<script>" not in u1.json()["content_html"]
+    assert "Sunboard 5mm" in u1.json()["plain_text"]
+
+    u2 = client.post("/api/useful-info", json={"title": "Courier Contacts", "content_html": "<p>Ramesh Van</p>"}, headers=auth)
+    assert u2.status_code == 201
+
+    search_hits = client.get("/api/useful-info", params={"q": "Sunboard"}, headers=auth).json()
+    assert search_hits["total"] == 1 and search_hits["items"][0]["id"] == uid
+
+    page1 = client.get("/api/useful-info", params={"page": 1, "page_size": 1}, headers=auth).json()
+    assert page1["total"] == 2 and len(page1["items"]) == 1
+
+    updated = client.patch(f"/api/useful-info/{uid}", json={"title": "Updated Board Rates"}, headers=auth)
+    assert updated.status_code == 200 and updated.json()["title"] == "Updated Board Rates"
+    assert client.delete(f"/api/useful-info/{uid}", headers=auth).status_code == 204

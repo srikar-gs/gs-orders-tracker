@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+from html import escape
+from html.parser import HTMLParser
 import logging
 from pathlib import Path
 from threading import BoundedSemaphore
@@ -18,17 +20,51 @@ from .config import settings, today_local
 from .db import Base, SessionLocal, apply_lightweight_migrations, engine, get_db
 from .exporter import build_workbook
 from .images import make_webp_thumbnail
-from .models import DeletedOrder, Order, OrderAttachment, PendingObjectDeletion, Profile
-from .schemas import BulkOrderCreate, CleanupSelection, DeletedOrderOut, LoginIn, LoginOut, OrderCreate, OrderOut, OrdersPage, OrderUpdate, ProfileIn, ProfileOut, Stats, TrashSelection, to_title_case
+from .models import Contact, DeletedOrder, Order, OrderAttachment, PendingObjectDeletion, Profile, UsefulInfo
+from .schemas import (
+    BulkOrderCreate,
+    BulkOrderIds,
+    BulkStatusUpdate,
+    CleanupSelection,
+    ContactCreate,
+    ContactOut,
+    ContactUpdate,
+    DeletedOrderOut,
+    LoginIn,
+    LoginOut,
+    OrderCreate,
+    OrderOut,
+    OrdersPage,
+    OrderUpdate,
+    ProfileIn,
+    ProfileOut,
+    Stats,
+    TrashSelection,
+    UsefulInfoCreate,
+    UsefulInfoOut,
+    UsefulInfoPage,
+    UsefulInfoUpdate,
+    to_title_case,
+    validate_board_size,
+)
 from .security import make_token, read_token
-from .schemas import validate_board_size
 from .storage import configured as storage_configured, delete as delete_from_storage, upload as upload_to_storage, verify_bucket
 from .storage import bucket_usage, delete_batch
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-StatusFilter = Literal["all", "pending", "due_today", "overdue", "finished"]
-SortField = Literal["default", "customer_name", "product_name", "product_size", "quantity", "priority", "order_type", "order_date", "eta"]
+StatusFilter = Literal["all", "pending", "working", "hold", "due_today", "overdue", "finished", "done"]
+SortField = Literal["default", "customer_name", "brand", "product_name", "product_size", "quantity", "priority", "order_type", "status", "order_date", "eta", "delivery_date"]
 SortDirection = Literal["asc", "desc"]
+ARCHIVED_ORDER_FIELDS = (
+    "order_date", "customer_name", "brand", "product_name", "order_code",
+    "product_size", "width_cm", "height_cm", "product_unit",
+    "board_width", "board_height", "board_unit", "price", "uv",
+    "order_type", "adjustment_kind", "priority", "color", "quantity",
+    "eta", "prices_address_logos", "details", "gs_code", "status",
+    "assigned_to", "working_notes", "hold_reason", "delivery_date",
+    "delivered_by", "delivery_notes", "finished", "finished_at",
+    "created_by", "created_at", "updated_at",
+)
 
 bearer = HTTPBearer(auto_error=False)
 logger = logging.getLogger("order_tracker")
@@ -171,6 +207,8 @@ def build_query(
     *,
     customer: str | None = None,
     customer_exact: bool = False,
+    brand: str | None = None,
+    brand_exact: bool = False,
     product: str | None = None,
     product_exact: bool = False,
     product_size: str | None = None,
@@ -189,26 +227,36 @@ def build_query(
     today = today_local()
     stmt = select(Order)
     if status_filter == "pending":
-        stmt = stmt.where(Order.finished.is_(False))
+        stmt = stmt.where(Order.status == "pending", Order.finished.is_(False))
+    elif status_filter == "working":
+        stmt = stmt.where(Order.status == "working", Order.finished.is_(False))
+    elif status_filter == "hold":
+        stmt = stmt.where(Order.status == "hold", Order.finished.is_(False))
     elif status_filter == "due_today":
         stmt = stmt.where(Order.finished.is_(False), Order.eta == today)
     elif status_filter == "overdue":
         stmt = stmt.where(Order.finished.is_(False), Order.eta < today)
-    elif status_filter == "finished":
+    elif status_filter in ("finished", "done"):
         stmt = stmt.where(Order.finished.is_(True))
 
     if q and q.strip():
         like = f"%{q.strip()}%"
-        stmt = stmt.where(
-            or_(
-                Order.customer_name.ilike(like),
-                Order.product_name.ilike(like),
-                Order.order_code.ilike(like),
-                Order.product_size.ilike(like),
-                Order.order_type.ilike(like),
-                Order.details.ilike(like),
-            )
-        )
+        search_fields = [
+            Order.customer_name.ilike(like),
+            Order.brand.ilike(like),
+            Order.product_name.ilike(like),
+            Order.order_code.ilike(like),
+            Order.product_size.ilike(like),
+            Order.order_type.ilike(like),
+            Order.prices_address_logos.ilike(like),
+            Order.details.ilike(like),
+            Order.working_notes.ilike(like),
+            Order.hold_reason.ilike(like),
+            Order.delivery_notes.ilike(like),
+        ]
+        if status_filter in ("finished", "done"):
+            search_fields.append(Order.gs_code.ilike(like))
+        stmt = stmt.where(or_(*search_fields))
 
     def add_text_filter(column, value: str | None):
         nonlocal stmt
@@ -219,6 +267,10 @@ def build_query(
         stmt = stmt.where(func.lower(Order.customer_name) == customer.strip().lower())
     else:
         add_text_filter(Order.customer_name, customer)
+    if brand_exact and brand and brand.strip():
+        stmt = stmt.where(func.lower(Order.brand) == brand.strip().lower())
+    else:
+        add_text_filter(Order.brand, brand)
     if product_exact and product and product.strip():
         stmt = stmt.where(func.lower(Order.product_name) == product.strip().lower())
     else:
@@ -246,22 +298,29 @@ def build_query(
     if sort_by != "default":
         columns = {
             "customer_name": Order.customer_name,
+            "brand": Order.brand,
             "product_name": Order.product_name,
             "product_size": Order.product_size,
             "quantity": Order.quantity,
             "priority": Order.priority,
             "order_type": Order.order_type,
+            "status": Order.status,
             "order_date": Order.order_date,
             "eta": Order.eta,
+            "delivery_date": Order.delivery_date,
         }
         column = columns[sort_by]
         direction = column.desc() if sort_direction == "desc" else column.asc()
-        if sort_by == "eta":
-            return stmt.order_by(case((Order.eta.is_(None), 1), else_=0).asc(), direction, Order.id.desc())
+        if sort_by in ("eta", "delivery_date"):
+            return stmt.order_by(case((column.is_(None), 1), else_=0).asc(), direction, Order.id.desc())
         return stmt.order_by(direction, Order.id.desc())
 
-    if status_filter == "finished":
+    if status_filter in ("finished", "done"):
+        if sort_direction == "desc":
+            return stmt.order_by(Order.finished_at.asc(), Order.id.asc())
         return stmt.order_by(Order.finished_at.desc(), Order.id.desc())
+    if sort_direction == "desc":
+        return stmt.order_by(Order.finished.asc(), Order.order_date.asc(), Order.id.asc())
     # The default is newest-first so each month forms one Explorer-style group in the table.
     return stmt.order_by(Order.finished.asc(), Order.order_date.desc(), Order.id.desc())
 
@@ -287,6 +346,8 @@ def list_orders_page(
     page_size: Annotated[int, Query(ge=1, le=100)] = 10,
     customer: str | None = None,
     customer_exact: bool = False,
+    brand: str | None = None,
+    brand_exact: bool = False,
     product: str | None = None,
     product_exact: bool = False,
     product_size: str | None = None,
@@ -308,6 +369,8 @@ def list_orders_page(
         q,
         customer=customer,
         customer_exact=customer_exact,
+        brand=brand,
+        brand_exact=brand_exact,
         product=product,
         product_exact=product_exact,
         product_size=product_size,
@@ -336,6 +399,8 @@ def export_orders(
     q: str | None = None,
     customer: str | None = None,
     customer_exact: bool = False,
+    brand: str | None = None,
+    brand_exact: bool = False,
     product: str | None = None,
     product_exact: bool = False,
     product_size: str | None = None,
@@ -350,7 +415,8 @@ def export_orders(
     eta_to: date | None = None,
 ):
     statement = build_query(
-        status_filter, q, customer=customer, customer_exact=customer_exact, product=product,
+        status_filter, q, customer=customer, customer_exact=customer_exact,
+        brand=brand, brand_exact=brand_exact, product=product,
         product_exact=product_exact, product_size=product_size, order_type=order_type, priority=priority,
         color=color, quantity_min=quantity_min, quantity_max=quantity_max,
         order_date_from=order_date_from, order_date_to=order_date_to,
@@ -373,9 +439,100 @@ def export_orders(
     )
 
 
+def apply_status_fields(
+    order: Order,
+    *,
+    status: str | None = None,
+    finished: bool | None = None,
+    delivery_date_explicit: bool = False,
+) -> None:
+    """Keep status, finished, finished_at, and default delivery_date synchronized."""
+    if status is None and finished is None:
+        return
+    next_status = status if status is not None else ("done" if finished else "pending")
+    is_done = next_status == "done"
+    was_finished = bool(order.finished)
+    order.status = next_status
+    order.finished = is_done
+    if is_done and not was_finished:
+        order.finished_at = datetime.now(timezone.utc)
+    elif not is_done:
+        order.finished_at = None
+    if is_done and order.delivery_date is None and not delivery_date_explicit:
+        order.delivery_date = today_local()
+
+
+class _UsefulHTMLSanitizer(HTMLParser):
+    ALLOWED_TAGS = {
+        "p", "br", "b", "strong", "i", "em", "u", "s", "ul", "ol", "li",
+        "h1", "h2", "h3", "h4", "blockquote", "code", "pre",
+        "table", "thead", "tbody", "tr", "th", "td", "div", "span",
+    }
+    VOID_TAGS = {"br"}
+    SKIP_CONTENT_TAGS = {"script", "style", "iframe", "object", "embed"}
+    BLOCK_TEXT_TAGS = {"p", "br", "li", "h1", "h2", "h3", "h4", "blockquote", "tr", "th", "td", "div"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.html_parts: list[str] = []
+        self.text_parts: list[str] = []
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs):
+        tag = tag.lower()
+        if tag in self.SKIP_CONTENT_TAGS:
+            self.skip_depth += 1
+            return
+        if self.skip_depth or tag not in self.ALLOWED_TAGS:
+            return
+        attr_str = ""
+        if tag in ("td", "th"):
+            kept = []
+            for key, val in attrs:
+                if key.lower() in ("colspan", "rowspan") and val and val.isdigit():
+                    kept.append(f'{key.lower()}="{escape(val, quote=True)}"')
+            if kept:
+                attr_str = " " + " ".join(kept)
+        if tag in self.VOID_TAGS:
+            self.html_parts.append(f"<{tag}>")
+            self.text_parts.append(" ")
+        else:
+            self.html_parts.append(f"<{tag}{attr_str}>")
+            if tag in self.BLOCK_TEXT_TAGS:
+                self.text_parts.append(" ")
+
+    def handle_endtag(self, tag: str):
+        tag = tag.lower()
+        if tag in self.SKIP_CONTENT_TAGS:
+            self.skip_depth = max(0, self.skip_depth - 1)
+            return
+        if self.skip_depth or tag not in self.ALLOWED_TAGS or tag in self.VOID_TAGS:
+            return
+        self.html_parts.append(f"</{tag}>")
+        if tag in self.BLOCK_TEXT_TAGS:
+            self.text_parts.append(" ")
+
+    def handle_data(self, data: str):
+        if self.skip_depth:
+            return
+        self.html_parts.append(escape(data))
+        self.text_parts.append(data)
+
+
+def sanitize_useful_html(raw_html: str) -> tuple[str, str]:
+    parser = _UsefulHTMLSanitizer()
+    parser.feed(raw_html or "")
+    parser.close()
+    clean_html = "".join(parser.html_parts).strip()
+    plain_text = " ".join("".join(parser.text_parts).split())
+    return clean_html, plain_text
+
+
 @api.post("/orders", response_model=OrderOut, status_code=201)
 def create_order(body: OrderCreate, user: User, db: Db):
-    order = Order(**body.model_dump(), created_by=user)
+    data = body.model_dump()
+    order = Order(**data, created_by=user)
+    apply_status_fields(order, status=order.status, delivery_date_explicit=body.delivery_date is not None)
     db.add(order)
     db.commit()
     db.refresh(order)
@@ -385,7 +542,11 @@ def create_order(body: OrderCreate, user: User, db: Db):
 @api.post("/orders/bulk", response_model=list[OrderOut], status_code=201)
 def create_orders_bulk(body: BulkOrderCreate, user: User, db: Db):
     """Save a batch atomically: either every entry is saved or none are."""
-    orders = [Order(**item.model_dump(), created_by=user) for item in body.orders]
+    orders: list[Order] = []
+    for item in body.orders:
+        order = Order(**item.model_dump(), created_by=user)
+        apply_status_fields(order, status=order.status, delivery_date_explicit=item.delivery_date is not None)
+        orders.append(order)
     try:
         db.add_all(orders)
         db.commit()
@@ -396,6 +557,53 @@ def create_orders_bulk(body: BulkOrderCreate, user: User, db: Db):
     for order in orders:
         db.refresh(order)
     return orders
+
+
+@api.post("/orders/bulk-status", response_model=list[OrderOut])
+def bulk_update_status(body: BulkStatusUpdate, _: User, db: Db):
+    unique_ids = list(dict.fromkeys(body.ids))
+    orders = db.scalars(
+        select(Order).where(Order.id.in_(unique_ids)).order_by(Order.id).with_for_update()
+    ).all()
+    if len(orders) != len(unique_ids):
+        raise HTTPException(409, "One or more selected orders changed or could not be found.")
+    for order in orders:
+        apply_status_fields(
+            order,
+            status=body.status,
+            delivery_date_explicit=body.delivery_date is not None,
+        )
+        if body.assigned_to is not None:
+            order.assigned_to = body.assigned_to
+        if body.working_notes is not None:
+            order.working_notes = body.working_notes
+        if body.hold_reason is not None:
+            order.hold_reason = body.hold_reason
+        if body.delivery_date is not None:
+            order.delivery_date = body.delivery_date
+        if body.delivered_by is not None:
+            order.delivered_by = body.delivered_by
+        if body.delivery_notes is not None:
+            order.delivery_notes = body.delivery_notes
+    db.commit()
+    for order in orders:
+        db.refresh(order)
+    return orders
+
+
+@api.post("/orders/bulk-delete")
+def bulk_delete_orders(body: BulkOrderIds, user: User, db: Db):
+    unique_ids = list(dict.fromkeys(body.ids))
+    orders = db.scalars(
+        select(Order).where(Order.id.in_(unique_ids)).order_by(Order.id).with_for_update()
+    ).all()
+    if len(orders) != len(unique_ids):
+        raise HTTPException(409, "One or more selected orders changed or could not be found.")
+    for order in orders:
+        db.add(archived_copy(order, user))
+        db.delete(order)
+    db.commit()
+    return {"deleted": len(orders)}
 
 
 @api.post("/orders/{order_id}/attachments", response_model=OrderOut)
@@ -451,13 +659,22 @@ def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
     if not order:
         raise HTTPException(404, "Order not found")
     changes = body.model_dump(exclude_unset=True)
-    finished_changed = changes.get("finished") is not None and changes["finished"] != order.finished
+    requested_status = changes.pop("status", None)
+    requested_finished = changes.pop("finished", None)
+    delivery_date_explicit = "delivery_date" in changes
+
     width = changes.get("width_cm", order.width_cm)
     height = changes.get("height_cm", order.height_cm)
+    unit = changes.get("product_unit", order.product_unit) or "cm"
     if (width is None) != (height is None):
-        raise HTTPException(422, "Width and height must both be provided in centimetres.")
-    if "width_cm" in changes or "height_cm" in changes:
-        changes["product_size"] = f"{width:g} × {height:g} CM" if width is not None else ""
+        raise HTTPException(422, "Width and height must both be provided.")
+    if "width_cm" in changes or "height_cm" in changes or "product_unit" in changes:
+        if width is not None:
+            changes["product_unit"] = unit
+            changes["product_size"] = f"{width:g} × {height:g} {unit}"
+        else:
+            changes["product_unit"] = None
+            changes["product_size"] = ""
     if any(field in changes for field in BOARD_FIELDS):
         board_width, board_height, board_unit = (
             changes.get(field, getattr(order, field)) for field in BOARD_FIELDS
@@ -469,43 +686,27 @@ def update_order(order_id: int, body: OrderUpdate, _: User, db: Db):
         if board_width is None:
             changes["board_unit"] = None
     for key, value in changes.items():
-        if value is None and key not in ("eta", "width_cm", "height_cm", *BOARD_FIELDS):
+        if value is None and key not in ("eta", "width_cm", "height_cm", "product_unit", "delivery_date", *BOARD_FIELDS):
             continue
         setattr(order, key, value)
-    if finished_changed:
-        order.finished_at = datetime.now(timezone.utc) if changes["finished"] else None
+    apply_status_fields(
+        order,
+        status=requested_status,
+        finished=requested_finished,
+        delivery_date_explicit=delivery_date_explicit,
+    )
+    if order.status == "working" and not order.assigned_to:
+        raise HTTPException(422, "Select at least one person working on this order.")
     db.commit()
     db.refresh(order)
     return order
 
 
 def archived_copy(order: Order, user: str) -> DeletedOrder:
+    fields = {field: getattr(order, field) for field in ARCHIVED_ORDER_FIELDS}
     return DeletedOrder(
         original_order_id=order.id,
-        order_date=order.order_date,
-        customer_name=order.customer_name,
-        product_name=order.product_name,
-        order_code=order.order_code,
-        product_size=order.product_size,
-        width_cm=order.width_cm,
-        height_cm=order.height_cm,
-        board_width=order.board_width,
-        board_height=order.board_height,
-        board_unit=order.board_unit,
-        price=order.price,
-        uv=order.uv,
-        order_type=order.order_type,
-        adjustment_kind=order.adjustment_kind,
-        priority=order.priority,
-        color=order.color,
-        quantity=order.quantity,
-        eta=order.eta,
-        details=order.details,
-        finished=order.finished,
-        finished_at=order.finished_at,
-        created_by=order.created_by,
-        created_at=order.created_at,
-        updated_at=order.updated_at,
+        **fields,
         deleted_by=user,
         attachment_metadata=[
             {
@@ -627,6 +828,11 @@ def order_values(db: Session, column, *, title_case: bool = False) -> list[str]:
     return result
 
 
+@api.get("/brands", response_model=list[str])
+def brands(_: User, db: Db):
+    return order_values(db, Order.brand)
+
+
 @api.get("/products", response_model=list[str])
 def products(_: User, db: Db):
     return order_values(db, Order.product_name, title_case=True)
@@ -665,32 +871,10 @@ def restore_from_trash(trash_id: int, _: User, db: Db):
     archived = db.get(DeletedOrder, trash_id, with_for_update=True)
     if not archived:
         raise HTTPException(404, "Deleted order not found")
-    order = Order(
-        order_date=archived.order_date,
-        customer_name=archived.customer_name,
-        product_name=archived.product_name,
-        order_code=archived.order_code,
-        product_size=archived.product_size,
-        width_cm=archived.width_cm,
-        height_cm=archived.height_cm,
-        board_width=archived.board_width,
-        board_height=archived.board_height,
-        board_unit=archived.board_unit,
-        price=archived.price,
-        uv=archived.uv,
-        order_type=archived.order_type,
-        adjustment_kind=archived.adjustment_kind,
-        priority=archived.priority,
-        color=archived.color,
-        quantity=archived.quantity,
-        eta=archived.eta,
-        details=archived.details,
-        finished=archived.finished,
-        finished_at=archived.finished_at,
-        created_by=archived.created_by,
-        created_at=archived.created_at,
-        updated_at=archived.updated_at,
-    )
+    fields = {field: getattr(archived, field) for field in ARCHIVED_ORDER_FIELDS}
+    if not fields.get("status"):
+        fields["status"] = "done" if fields.get("finished") else "pending"
+    order = Order(**fields)
     for attachment in archived.attachment_metadata or []:
         order.attachments.append(OrderAttachment(
             **{**attachment, "created_at": datetime.fromisoformat(attachment["created_at"])}
@@ -780,9 +964,125 @@ def stats(_: User, db: Db):
     unfinished = Order.finished.is_(False)
     return Stats(
         open_orders=count(unfinished),
+        pending_orders=count(unfinished, Order.status == "pending"),
+        working_orders=count(unfinished, Order.status == "working"),
+        hold_orders=count(unfinished, Order.status == "hold"),
         due_today=count(unfinished, Order.eta == today),
         overdue=count(unfinished, Order.eta < today),
     )
+
+
+@api.get("/contacts", response_model=list[ContactOut])
+def list_contacts(_: User, db: Db, q: str | None = None):
+    stmt = select(Contact)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Contact.name.ilike(like),
+                Contact.phone.ilike(like),
+                Contact.email.ilike(like),
+                Contact.address.ilike(like),
+                Contact.notes.ilike(like),
+            )
+        )
+    return db.scalars(stmt.order_by(func.lower(Contact.name).asc(), Contact.id.asc())).all()
+
+
+@api.post("/contacts", response_model=ContactOut, status_code=201)
+def create_contact(body: ContactCreate, user: User, db: Db):
+    contact = Contact(**body.model_dump(), created_by=user, updated_by=user)
+    db.add(contact)
+    db.commit()
+    db.refresh(contact)
+    return contact
+
+
+@api.patch("/contacts/{contact_id}", response_model=ContactOut)
+def update_contact(contact_id: int, body: ContactUpdate, user: User, db: Db):
+    contact = db.get(Contact, contact_id)
+    if not contact:
+        raise HTTPException(404, "Contact not found")
+    for key, value in body.model_dump(exclude_unset=True).items():
+        if value is None:
+            continue
+        setattr(contact, key, value)
+    contact.updated_by = user
+    db.commit()
+    db.refresh(contact)
+    return contact
+
+
+@api.delete("/contacts/{contact_id}", status_code=204)
+def delete_contact(contact_id: int, _: User, db: Db):
+    contact = db.get(Contact, contact_id)
+    if not contact:
+        raise HTTPException(404, "Contact not found")
+    db.delete(contact)
+    db.commit()
+    return Response(status_code=204)
+
+
+@api.get("/useful-info", response_model=UsefulInfoPage)
+def list_useful_info(
+    _: User,
+    db: Db,
+    q: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 10,
+):
+    stmt = select(UsefulInfo)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(UsefulInfo.title.ilike(like), UsefulInfo.plain_text.ilike(like)))
+    ordered = stmt.order_by(UsefulInfo.updated_at.desc(), UsefulInfo.id.desc())
+    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    items = db.scalars(ordered.offset((page - 1) * page_size).limit(page_size)).all()
+    return UsefulInfoPage(items=items, total=total, page=page, page_size=page_size)
+
+
+@api.post("/useful-info", response_model=UsefulInfoOut, status_code=201)
+def create_useful_info(body: UsefulInfoCreate, user: User, db: Db):
+    clean_html, plain_text = sanitize_useful_html(body.content_html)
+    entry = UsefulInfo(
+        title=body.title,
+        content_html=clean_html,
+        plain_text=plain_text,
+        created_by=user,
+        updated_by=user,
+    )
+    db.add(entry)
+    db.commit()
+    db.refresh(entry)
+    return entry
+
+
+@api.patch("/useful-info/{info_id}", response_model=UsefulInfoOut)
+def update_useful_info(info_id: int, body: UsefulInfoUpdate, user: User, db: Db):
+    entry = db.get(UsefulInfo, info_id)
+    if not entry:
+        raise HTTPException(404, "Useful info entry not found")
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("title") is not None:
+        entry.title = changes["title"]
+    if changes.get("content_html") is not None:
+        clean_html, plain_text = sanitize_useful_html(changes["content_html"])
+        entry.content_html = clean_html
+        entry.plain_text = plain_text
+    entry.updated_by = user
+    db.commit()
+    db.refresh(entry)
+    return entry
+
+
+@api.delete("/useful-info/{info_id}", status_code=204)
+def delete_useful_info(info_id: int, _: User, db: Db):
+    entry = db.get(UsefulInfo, info_id)
+    if not entry:
+        raise HTTPException(404, "Useful info entry not found")
+    db.delete(entry)
+    db.commit()
+    return Response(status_code=204)
 
 
 @asynccontextmanager

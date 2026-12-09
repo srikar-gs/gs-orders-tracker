@@ -1,5 +1,6 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
+import json
 
 from sqlalchemy import JSON, Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text, TypeDecorator
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -18,6 +19,40 @@ class Profile(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(80), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class StringListJSON(TypeDecorator):
+    """Store a list[str] as a JSON-encoded Text column across Postgres and SQLite."""
+
+    impl = Text
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return "[]"
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+                if isinstance(parsed, list):
+                    return json.dumps([str(item).strip() for item in parsed if str(item).strip()])
+            except Exception:
+                pass
+            return json.dumps([value.strip()] if value.strip() else [])
+        cleaned = [str(item).strip() for item in value if str(item).strip()]
+        return json.dumps(cleaned)
+
+    def process_result_value(self, value, dialect):
+        if value is None or value == "":
+            return []
+        if isinstance(value, list):
+            return [str(item) for item in value if str(item).strip()]
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, list):
+                return [str(item) for item in parsed if str(item).strip()]
+        except Exception:
+            pass
+        return [value.strip()] if isinstance(value, str) and value.strip() else []
 
 
 class BoardDimension(TypeDecorator):
@@ -42,12 +77,27 @@ class BoardSizeColumns:
     board_unit: Mapped[str | None] = mapped_column(Text, CheckConstraint("board_unit IN ('cm', 'in')"), nullable=True)
 
 
-class Order(BoardSizeColumns, Base):
+class WorkflowOrderColumns(BoardSizeColumns):
+    """Shared workflow and specification columns present on both orders and deleted_orders."""
+
+    product_unit: Mapped[str | None] = mapped_column(Text, CheckConstraint("product_unit IN ('cm', 'in')"), nullable=True)
+    prices_address_logos: Mapped[str] = mapped_column(Text, default="")
+    gs_code: Mapped[str] = mapped_column(String(100), default="")
+    assigned_to: Mapped[list[str] | None] = mapped_column(StringListJSON(), default=list, nullable=True)
+    working_notes: Mapped[str] = mapped_column(Text, default="")
+    hold_reason: Mapped[str] = mapped_column(Text, default="")
+    delivery_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    delivered_by: Mapped[list[str] | None] = mapped_column(StringListJSON(), default=list, nullable=True)
+    delivery_notes: Mapped[str] = mapped_column(Text, default="")
+
+
+class Order(WorkflowOrderColumns, Base):
     __tablename__ = "orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_date: Mapped[date] = mapped_column(Date, default=today_local, index=True)
     customer_name: Mapped[str] = mapped_column(String(200), index=True)
+    brand: Mapped[str] = mapped_column(String(150), default="", index=True)
     product_name: Mapped[str] = mapped_column(String(150), default="", index=True)
     order_code: Mapped[str] = mapped_column(String(100), default="", index=True)
     product_size: Mapped[str] = mapped_column(String(100), default="")
@@ -66,6 +116,7 @@ class Order(BoardSizeColumns, Base):
     quantity: Mapped[int] = mapped_column(Integer, default=1)
     eta: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     details: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
     finished: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[str] = mapped_column(String(50), default="")
@@ -111,7 +162,7 @@ class OrderAttachment(Base):
         return self.content_type.startswith("image/")
 
 
-class DeletedOrder(BoardSizeColumns, Base):
+class DeletedOrder(WorkflowOrderColumns, Base):
     """An order moved to Trash. Kept separate so the active orders table stays unchanged."""
 
     __tablename__ = "deleted_orders"
@@ -120,6 +171,7 @@ class DeletedOrder(BoardSizeColumns, Base):
     original_order_id: Mapped[int] = mapped_column(Integer, index=True)
     order_date: Mapped[date] = mapped_column(Date, index=True)
     customer_name: Mapped[str] = mapped_column(String(200), index=True)
+    brand: Mapped[str] = mapped_column(String(150), default="")
     product_name: Mapped[str] = mapped_column(String(150), default="")
     order_code: Mapped[str] = mapped_column(String(100), default="")
     product_size: Mapped[str] = mapped_column(String(100), default="")
@@ -134,6 +186,7 @@ class DeletedOrder(BoardSizeColumns, Base):
     quantity: Mapped[int] = mapped_column(Integer, default=1)
     eta: Mapped[date | None] = mapped_column(Date, nullable=True)
     details: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="pending")
     finished: Mapped[bool] = mapped_column(Boolean, default=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_by: Mapped[str] = mapped_column(String(50), default="")
@@ -142,6 +195,42 @@ class DeletedOrder(BoardSizeColumns, Base):
     deleted_by: Mapped[str] = mapped_column(String(50), default="")
     deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
     attachment_metadata: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+
+
+class Contact(Base):
+    """Shared customer contacts reference directory."""
+
+    __tablename__ = "contacts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), index=True)
+    phone: Mapped[str] = mapped_column(String(50), default="")
+    email: Mapped[str] = mapped_column(String(200), default="")
+    address: Mapped[str] = mapped_column(Text, default="")
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(50), default="")
+    updated_by: Mapped[str] = mapped_column(String(50), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class UsefulInfo(Base):
+    """Shared team notes and embedded tables."""
+
+    __tablename__ = "useful_infos"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), index=True)
+    content_html: Mapped[str] = mapped_column(Text, default="")
+    plain_text: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(50), default="")
+    updated_by: Mapped[str] = mapped_column(String(50), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
 
 
 class PendingObjectDeletion(Base):
