@@ -190,7 +190,7 @@ function DimensionInput({ id, tag, label, value, onChange, unit = "cm", min = 0.
     <div className="flex h-8 min-w-0 flex-1 items-center overflow-hidden rounded-md border border-input bg-card shadow-xs focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50">
       <span
         aria-hidden="true"
-        className="grid h-full w-6 shrink-0 place-items-center border-r bg-slate-100 text-[11px] font-bold text-slate-600"
+        className="grid h-full w-6 shrink-0 place-items-center border-r bg-slate-100 text-[0.6875rem] font-bold text-slate-600"
       >
         {tag}
       </span>
@@ -860,7 +860,7 @@ export default function OrderForm({
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/40 p-4" role="status" aria-live="assertive">
           <div className="w-full max-w-md rounded-2xl bg-card p-5 shadow-2xl">
             <div className="flex items-center gap-3">
-              <div className="size-7 shrink-0 animate-spin rounded-full border-[3px] border-primary/20 border-t-primary" />
+              <div className="size-7 shrink-0 animate-spin rounded-full border-[0.1875rem] border-primary/20 border-t-primary" />
               <div>
                 <p className="font-semibold">{uploadProgress ? `Uploading file ${uploadProgress.current} of ${uploadProgress.total}` : "Saving your order"}</p>
                 <p className="text-sm text-muted-foreground">{uploadProgress ? "Each reference is processed separately." : "Creating the order record…"}</p>

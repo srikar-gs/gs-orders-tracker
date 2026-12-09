@@ -546,19 +546,19 @@ function Dashboard({ user, onLogout }) {
 
   return (
     <div className="min-h-dvh">
-      <header className="border-b border-sky-800 bg-gradient-to-r from-slate-950 via-[#123760] to-[#17648e] text-white shadow-lg shadow-sky-950/10">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-4 sm:py-4">
+      <header className="gs-header-gradient border-b border-sky-800 text-white shadow-lg shadow-sky-950/10">
+        <div className="mx-auto flex max-w-[90rem] flex-wrap items-center justify-between gap-3 px-3 py-3 sm:px-4 sm:py-4">
           <div className="flex min-w-0 items-center gap-3">
             <img src="/gs-logo.jpg" alt="Graphic Solutions logo" className="size-12 shrink-0 rounded-xl bg-white p-0.5 object-contain shadow-md ring-1 ring-white/30 sm:size-16" />
             <div>
               <h1 className="text-lg leading-tight font-bold tracking-tight sm:text-2xl">Graphic Solutions</h1>
-              <p className="mt-0.5 text-[11px] font-semibold tracking-[0.2em] text-cyan-200 uppercase">Worklist</p>
-              <p className="mt-1 text-[11px] text-sky-100/75">Signed in as {user}</p>
+              <p className="mt-0.5 text-[0.6875rem] font-semibold tracking-[0.2em] text-cyan-200 uppercase">Worklist</p>
+              <p className="mt-1 text-[0.6875rem] text-sky-100/75">Signed in as {user}</p>
             </div>
           </div>
 
           <div className="hidden min-w-0 flex-1 justify-center xl:flex">
-            <div className="max-w-md text-left text-[11px] leading-relaxed text-sky-100/80">
+            <div className="max-w-md text-left text-[0.6875rem] leading-relaxed text-sky-100/80">
               <p><MapPin className="mr-1 inline size-3 text-cyan-300" />Srinivas Gadiraju, 43-105-06, C/O M.V. Ramarao, P&amp;T Colony, Ajith Singh Nagar, Vijayawada – 520015</p>
               <p className="mt-0.5 whitespace-nowrap"><Phone className="mr-1 inline size-3 text-cyan-300" />+91 9849086887</p>
             </div>
@@ -625,19 +625,19 @@ function Dashboard({ user, onLogout }) {
       </header>
 
       {section === "directory" && (
-        <main className="mx-auto max-w-[1440px] p-4">
+        <main className="mx-auto max-w-[90rem] p-4">
           <ContactsDirectory onNotice={setNotice} />
         </main>
       )}
 
       {section === "useful" && (
-        <main className="mx-auto max-w-[1440px] p-4">
+        <main className="mx-auto max-w-[90rem] p-4">
           <UsefulInfo onNotice={setNotice} />
         </main>
       )}
 
       {section === "worklist" && (
-        <main className="mx-auto grid max-w-[1440px] grid-cols-[minmax(0,1fr)] gap-6 p-4 lg:grid-cols-[24rem_minmax(0,1fr)] lg:items-start">
+        <main className="mx-auto grid max-w-[90rem] grid-cols-[minmax(0,1fr)] gap-6 p-4 lg:grid-cols-[24rem_minmax(0,1fr)] lg:items-start">
           <Card data-tour="new-order" className="min-w-0 border-t-4 border-t-cyan-500 bg-white/95 shadow-lg shadow-slate-900/5 lg:sticky lg:top-4">
             <CardHeader>
               <CardTitle className="text-xl">New order</CardTitle>
@@ -763,7 +763,7 @@ function Dashboard({ user, onLogout }) {
                           {stats && (
                             <span
                               className={cn(
-                                "rounded-full px-2 py-0.5 text-[11px] tabular-nums",
+                                "rounded-full px-2 py-0.5 text-[0.6875rem] tabular-nums",
                                 tab.id === "overdue" ? "bg-rose-100 text-rose-800" : "bg-amber-100 text-amber-900",
                               )}
                             >

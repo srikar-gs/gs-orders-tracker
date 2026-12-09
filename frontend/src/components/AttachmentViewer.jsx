@@ -124,7 +124,7 @@ export default function AttachmentViewer({ attachment, attachments = [], initial
                 setLoading(false)
                 setLoadError(true)
               }}
-              className="h-[min(60vh,660px)] w-full rounded-xl border bg-white"
+              className="h-[min(60vh,41.25rem)] w-full rounded-xl border bg-white"
             />
             {loading && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 rounded-xl bg-slate-100" role="status">

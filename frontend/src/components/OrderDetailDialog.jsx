@@ -10,7 +10,7 @@ import { splitNotes } from "@/lib/notes"
 function Info({ label, value }) {
   return (
     <div className="min-w-0 border-b border-slate-100 py-2.5 last:border-0">
-      <dt className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">{label}</dt>
+      <dt className="text-[0.6875rem] font-semibold tracking-wider text-muted-foreground uppercase">{label}</dt>
       <dd className="mt-1 break-words text-sm font-medium text-foreground">{value || "—"}</dd>
     </div>
   )
@@ -152,16 +152,16 @@ export default function OrderDetailDialog({ order, open, onOpenChange, customers
       <Dialog open={open} onOpenChange={handleDialogOpenChange}>
         <DialogContent className="p-0 sm:max-w-4xl" closeClassName="text-white">
           <div className="min-w-0">
-            <div className="rounded-t-xl bg-gradient-to-br from-slate-900 via-indigo-950 to-indigo-800 px-5 py-5 text-white sm:px-7">
+            <div className="gs-header-gradient rounded-t-xl px-5 py-5 text-white sm:px-7">
               <DialogHeader>
                 <div className="flex items-start gap-3">
                   <div className="grid size-12 shrink-0 place-items-center rounded-xl bg-white/15 text-sm font-bold ring-1 ring-white/25">{initials}</div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold tracking-wider text-indigo-200 uppercase">Order {order.id}</p>
+                    <p className="text-xs font-semibold tracking-wider text-cyan-200 uppercase">Order {order.id}</p>
                     <DialogTitle className="mt-1 text-xl leading-tight sm:text-2xl">
                       {editing ? "Edit order" : order.customer_name}
                     </DialogTitle>
-                    <DialogDescription className="mt-1 text-indigo-100/80">
+                    <DialogDescription className="mt-1 text-sky-100/85">
                       {[order.brand, order.product_name || "Product not specified", order.order_code].filter(Boolean).join(" · ")}
                     </DialogDescription>
                   </div>

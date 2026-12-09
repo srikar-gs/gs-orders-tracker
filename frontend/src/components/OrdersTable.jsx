@@ -44,10 +44,10 @@ function StatusCell({ order, today }) {
   return (
     <div className="grid gap-1">
       <div className="flex flex-wrap gap-1">
-        <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-semibold capitalize", priorityCls)}>
+        <span className={cn("rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold capitalize", priorityCls)}>
           {order.priority}
         </span>
-        <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-semibold", badge.className)}>
+        <span className={cn("rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold", badge.className)}>
           {badge.label}
         </span>
       </div>
@@ -132,27 +132,32 @@ function References({ attachments = [], onOpenGallery }) {
   )
 }
 
-function Actions({ order, onStatusSelect, onDelete }) {
+function Actions({ order, onStatusSelect, onDelete, inline = false }) {
   const statusValue = order.status || (order.finished ? "done" : "pending")
   return (
-    <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-      <div className="relative">
-        <select
-          aria-label={`Change status for ${order.customer_name}`}
-          disabled={order.updating}
-          value={statusValue}
-          onChange={(e) => onStatusSelect(order, e.target.value)}
-          className="h-8 rounded-md border bg-white px-2 text-xs font-semibold text-slate-900 disabled:opacity-50"
-        >
-          <option value="pending">Pending</option>
-          <option value="working">Working</option>
-          <option value="hold">Hold</option>
-          <option value="done">Done</option>
-        </select>
-      </div>
+    <div
+      className={cn(
+        "flex items-end justify-end gap-1.5",
+        inline ? "flex-row items-center" : "flex-col 2xl:flex-row 2xl:items-center",
+      )}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <select
+        aria-label={`Change status for ${order.customer_name}`}
+        disabled={order.updating}
+        value={statusValue}
+        onChange={(e) => onStatusSelect(order, e.target.value)}
+        className="h-8 max-w-full min-w-0 rounded-md border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-900 shadow-xs disabled:opacity-50"
+      >
+        <option value="pending">Pending</option>
+        <option value="working">Working</option>
+        <option value="hold">Hold</option>
+        <option value="done">Done</option>
+      </select>
       <Button
         size="icon"
-        variant="ghost"
+        variant="outline"
+        className="size-8 shrink-0 border-slate-200 bg-white text-slate-600 shadow-xs hover:border-red-200 hover:bg-red-50 hover:text-destructive"
         aria-label={`Delete order for ${order.customer_name}`}
         onClick={() => onDelete(order)}
       >
@@ -410,7 +415,7 @@ export default function OrdersTable({
                     attachments={order.attachments}
                     onOpenGallery={(items, idx) => setGallery({ items, index: idx })}
                   />
-                  <Actions order={order} onStatusSelect={onStatusSelect} onDelete={onDelete} />
+                  <Actions order={order} onStatusSelect={onStatusSelect} onDelete={onDelete} inline />
                 </div>
               </div>
             </li>
@@ -423,7 +428,7 @@ export default function OrdersTable({
         <Table className="table-fixed">
           <TableHeader>
             <TableRow className="bg-slate-50/80">
-              <TableHead className="w-9 text-center">
+              <TableHead className="w-[2.5rem] text-center">
                 <input
                   type="checkbox"
                   checked={allSelected}
@@ -432,19 +437,19 @@ export default function OrdersTable({
                   className="size-4 accent-primary"
                 />
               </TableHead>
-              <TableHead className={isDoneTab ? "w-[18%]" : isWorkingTab || isHoldTab ? "w-[19%]" : "w-[23%]"}>Order</TableHead>
-              <TableHead className={isDoneTab ? "w-[16%]" : isWorkingTab || isHoldTab ? "w-[17%]" : "w-[21%]"}>Specification</TableHead>
-              {isWorkingTab && <TableHead className="w-[13%]">Assigned to</TableHead>}
-              {isWorkingTab && <TableHead className="w-[15%]">Working notes</TableHead>}
-              {isHoldTab && <TableHead className="w-[18%]">Hold status</TableHead>}
+              <TableHead className={isDoneTab ? "w-[16%]" : isWorkingTab || isHoldTab ? "w-[18%]" : "w-[21%]"}>Order</TableHead>
+              <TableHead className={isDoneTab ? "w-[15%]" : isWorkingTab || isHoldTab ? "w-[16%]" : "w-[20%]"}>Specification</TableHead>
+              {isWorkingTab && <TableHead className="w-[12%]">Assigned to</TableHead>}
+              {isWorkingTab && <TableHead className="w-[13%]">Working notes</TableHead>}
+              {isHoldTab && <TableHead className="w-[16%]">Hold status</TableHead>}
               {isDoneTab && <TableHead className="w-[11%]">Delivery date</TableHead>}
-              {isDoneTab && <TableHead className="w-[12%]">Delivered by</TableHead>}
+              {isDoneTab && <TableHead className="w-[10%]">Delivered by</TableHead>}
               {isDoneTab && <TableHead className="w-[8%]">GS Code</TableHead>}
-              {isDoneTab && <TableHead className="w-[11%]">Delivery notes</TableHead>}
-              {!isWorkingTab && !isDoneTab && <TableHead className={isHoldTab ? "w-[11%]" : "w-[12%]"}>Priority / Status</TableHead>}
-              <TableHead className={isDoneTab || isWorkingTab || isHoldTab ? "w-[7%]" : "w-[8%]"}>Ref. files</TableHead>
-              {!isDoneTab && <TableHead className={isWorkingTab ? "w-[12%]" : isHoldTab ? "w-[11%]" : "w-[19%]"}>Notes</TableHead>}
-              <TableHead className="w-[13%] text-right">Actions</TableHead>
+              {isDoneTab && <TableHead>Delivery notes</TableHead>}
+              {!isWorkingTab && !isDoneTab && <TableHead className={isHoldTab ? "w-[10%]" : "w-[11%]"}>Priority / Status</TableHead>}
+              <TableHead className="w-[5.5rem]">Ref. files</TableHead>
+              {!isDoneTab && <TableHead>Notes</TableHead>}
+              <TableHead className="w-[8.25rem] text-right 2xl:w-[10.5rem]">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

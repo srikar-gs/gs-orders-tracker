@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { BookOpen, Bold, Check, Columns3, Italic, List, ListOrdered, LoaderCircle, Plus, Rows3, Search, Table2, Trash2, Underline } from "lucide-react"
+import { BookOpen, Bold, Check, Columns3, Italic, List, ListOrdered, LoaderCircle, Plus, Redo2, Rows3, Search, Table2, Trash2, Underline, Undo2 } from "lucide-react"
 import ConfirmDialog from "@/components/ConfirmDialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -8,6 +8,21 @@ import { formatDay } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 const PAGE_SIZE = 8
+const MAX_HISTORY = 50
+const TYPING_SNAPSHOT_MS = 500
+
+function placeCaretAtEnd(el) {
+  if (!el) return
+  el.focus()
+  const range = document.createRange()
+  range.selectNodeContents(el)
+  range.collapse(false)
+  const sel = window.getSelection()
+  if (sel) {
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }
+}
 
 function UsefulSkeleton() {
   return (
@@ -51,9 +66,63 @@ export default function UsefulInfo({ onNotice }) {
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [toDelete, setToDelete] = useState(null)
+  const [canUndo, setCanUndo] = useState(false)
+  const [canRedo, setCanRedo] = useState(false)
 
   const editorRef = useRef(null)
   const initialHtmlRef = useRef("")
+  const historyRef = useRef({ stack: ["<p></p>"], index: 0 })
+  const typingTimerRef = useRef(null)
+  const pendingTypingRef = useRef(false)
+
+  const clearTypingTimer = useCallback(() => {
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current)
+      typingTimerRef.current = null
+    }
+  }, [])
+
+  const syncHistoryButtons = useCallback(() => {
+    const { stack, index } = historyRef.current
+    setCanUndo(index > 0 || pendingTypingRef.current)
+    setCanRedo(index < stack.length - 1)
+  }, [])
+
+  const resetHistory = useCallback(
+    (html) => {
+      clearTypingTimer()
+      pendingTypingRef.current = false
+      historyRef.current = { stack: [String(html || "<p></p>")], index: 0 }
+      setCanUndo(false)
+      setCanRedo(false)
+    },
+    [clearTypingTimer],
+  )
+
+  const pushSnapshot = useCallback(
+    (html) => {
+      const value = String(html ?? "")
+      const { stack, index } = historyRef.current
+      if (value === stack[index]) return false
+      const nextStack = stack.slice(0, index + 1)
+      nextStack.push(value)
+      if (nextStack.length > MAX_HISTORY) nextStack.shift()
+      historyRef.current = { stack: nextStack, index: nextStack.length - 1 }
+      return true
+    },
+    [],
+  )
+
+  const commitSnapshot = useCallback(() => {
+    clearTypingTimer()
+    pendingTypingRef.current = false
+    if (editorRef.current) {
+      pushSnapshot(editorRef.current.innerHTML)
+    }
+    syncHistoryButtons()
+  }, [clearTypingTimer, pushSnapshot, syncHistoryButtons])
+
+  useEffect(() => () => clearTypingTimer(), [clearTypingTimer])
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -93,15 +162,20 @@ export default function UsefulInfo({ onNotice }) {
     if (selectedId === "new") {
       setTitle("")
       initialHtmlRef.current = "<p></p>"
+      resetHistory("<p></p>")
       setEditorVersion((v) => v + 1)
       setDirty(false)
     } else if (selectedEntry) {
+      const html = selectedEntry.content_html || "<p></p>"
       setTitle(selectedEntry.title)
-      initialHtmlRef.current = selectedEntry.content_html || "<p></p>"
+      initialHtmlRef.current = html
+      resetHistory(html)
       setEditorVersion((v) => v + 1)
       setDirty(false)
+    } else {
+      resetHistory("<p></p>")
     }
-  }, [selectedId, selectedEntry?.id])
+  }, [selectedId, selectedEntry?.id, resetHistory])
 
   useEffect(() => {
     if (editorRef.current) {
@@ -113,25 +187,94 @@ export default function UsefulInfo({ onNotice }) {
     setSelectedId("new")
     setTitle("")
     initialHtmlRef.current = "<p></p>"
+    resetHistory("<p></p>")
     setEditorVersion((v) => v + 1)
     setDirty(false)
     setError("")
   }
 
+  function handleEditorInput() {
+    setDirty((prev) => (prev ? prev : true))
+    if (!pendingTypingRef.current) {
+      pendingTypingRef.current = true
+      setCanUndo(true)
+    }
+    clearTypingTimer()
+    typingTimerRef.current = setTimeout(() => {
+      typingTimerRef.current = null
+      commitSnapshot()
+    }, TYPING_SNAPSHOT_MS)
+  }
+
+  function handleUndo() {
+    clearTypingTimer()
+    if (pendingTypingRef.current && editorRef.current) {
+      pendingTypingRef.current = false
+      pushSnapshot(editorRef.current.innerHTML)
+    }
+    const { stack, index } = historyRef.current
+    if (index <= 0) {
+      syncHistoryButtons()
+      return
+    }
+    const nextIndex = index - 1
+    historyRef.current = { stack, index: nextIndex }
+    if (editorRef.current) {
+      editorRef.current.innerHTML = stack[nextIndex]
+      placeCaretAtEnd(editorRef.current)
+    }
+    setDirty((prev) => (prev ? prev : true))
+    syncHistoryButtons()
+  }
+
+  function handleRedo() {
+    clearTypingTimer()
+    pendingTypingRef.current = false
+    const { stack, index } = historyRef.current
+    if (index >= stack.length - 1) {
+      syncHistoryButtons()
+      return
+    }
+    const nextIndex = index + 1
+    historyRef.current = { stack, index: nextIndex }
+    if (editorRef.current) {
+      editorRef.current.innerHTML = stack[nextIndex]
+      placeCaretAtEnd(editorRef.current)
+    }
+    setDirty((prev) => (prev ? prev : true))
+    syncHistoryButtons()
+  }
+
+  function handleEditorKeyDown(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+    const key = e.key.toLowerCase()
+    if (key === "z" && !e.shiftKey) {
+      e.preventDefault()
+      handleUndo()
+    } else if ((key === "z" && e.shiftKey) || (key === "y" && !e.shiftKey)) {
+      e.preventDefault()
+      handleRedo()
+    }
+  }
+
   function execFormat(command) {
+    if (pendingTypingRef.current) commitSnapshot()
     editorRef.current?.focus()
     document.execCommand(command, false)
-    setDirty(true)
+    setDirty((prev) => (prev ? prev : true))
+    commitSnapshot()
   }
 
   function insertTable() {
+    if (pendingTypingRef.current) commitSnapshot()
     editorRef.current?.focus()
     const tableHtml =
       '<table><thead><tr><th>Column 1</th><th>Column 2</th><th>Column 3</th></tr></thead>' +
       '<tbody><tr><td>Item</td><td>Size / Value</td><td>Notes</td></tr>' +
       '<tr><td></td><td></td><td></td></tr></tbody></table><p><br></p>'
     document.execCommand("insertHTML", false, tableHtml)
-    setDirty(true)
+    setDirty((prev) => (prev ? prev : true))
+    commitSnapshot()
   }
 
   function addTableRow() {
@@ -139,6 +282,7 @@ export default function UsefulInfo({ onNotice }) {
     const row = cell?.closest("tr")
     const table = cell?.closest("table")
     if (!table || !row) return
+    if (pendingTypingRef.current) commitSnapshot()
     const colCount = row.children.length || 1
     const newRow = document.createElement("tr")
     for (let i = 0; i < colCount; i++) {
@@ -149,13 +293,15 @@ export default function UsefulInfo({ onNotice }) {
     const tbody = table.querySelector("tbody") || table
     if (row.parentNode === tbody) row.after(newRow)
     else tbody.appendChild(newRow)
-    setDirty(true)
+    setDirty((prev) => (prev ? prev : true))
+    commitSnapshot()
   }
 
   function addTableColumn() {
     const cell = getSelectedTableCell(editorRef.current)
     const table = cell?.closest("table")
     if (!table) return
+    if (pendingTypingRef.current) commitSnapshot()
     for (const tr of table.querySelectorAll("tr")) {
       const isHeader = tr.parentNode?.tagName === "THEAD" || tr.firstElementChild?.tagName === "TH"
       const el = document.createElement(isHeader ? "th" : "td")
@@ -163,7 +309,8 @@ export default function UsefulInfo({ onNotice }) {
       if (!isHeader) el.innerHTML = "<br>"
       tr.appendChild(el)
     }
-    setDirty(true)
+    setDirty((prev) => (prev ? prev : true))
+    commitSnapshot()
   }
 
   function deleteTableRow() {
@@ -171,9 +318,11 @@ export default function UsefulInfo({ onNotice }) {
     const row = cell?.closest("tr")
     const table = cell?.closest("table")
     if (!table || !row) return
+    if (pendingTypingRef.current) commitSnapshot()
     if (table.querySelectorAll("tr").length <= 1) table.remove()
     else row.remove()
-    setDirty(true)
+    setDirty((prev) => (prev ? prev : true))
+    commitSnapshot()
   }
 
   async function saveEntry(e) {
@@ -282,7 +431,7 @@ export default function UsefulInfo({ onNotice }) {
                       <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
                         {item.plain_text || "Empty note"}
                       </p>
-                      <p className="mt-1.5 text-[11px] text-slate-500">
+                      <p className="mt-1.5 text-[0.6875rem] text-slate-500">
                         Updated {formatDay(item.updated_at.slice(0, 10))}
                         {item.updated_by && ` · ${item.updated_by}`}
                       </p>
@@ -370,6 +519,13 @@ export default function UsefulInfo({ onNotice }) {
 
             {/* Editor Toolbar */}
             <div className="flex flex-wrap items-center gap-1.5 border-b bg-slate-50 px-4 py-2">
+              <Button type="button" size="sm" variant="outline" className="h-8 px-2.5" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={handleUndo}>
+                <Undo2 className="size-3.5" />
+              </Button>
+              <Button type="button" size="sm" variant="outline" className="h-8 px-2.5" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!canRedo} onClick={handleRedo}>
+                <Redo2 className="size-3.5" />
+              </Button>
+              <span className="mx-1 h-5 w-px bg-border" />
               <Button type="button" size="sm" variant="outline" className="h-8 px-2.5" title="Bold" onClick={() => execFormat("bold")}>
                 <Bold className="size-3.5" />
               </Button>
@@ -406,8 +562,9 @@ export default function UsefulInfo({ onNotice }) {
                 contentEditable
                 suppressContentEditableWarning
                 aria-label="Useful info content editor"
-                onInput={() => setDirty(true)}
-                className="min-h-[340px] rounded-xl border bg-white p-4 text-sm leading-relaxed text-slate-900 outline-none focus:border-ring focus:ring-[3px] focus:ring-ring/30 [&_li]:ml-5 [&_ol]:list-decimal [&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-slate-300 [&_td]:p-2 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-100 [&_th]:p-2 [&_th]:text-left [&_th]:font-semibold [&_ul]:list-disc"
+                onInput={handleEditorInput}
+                onKeyDown={handleEditorKeyDown}
+                className="min-h-[21.25rem] rounded-xl border bg-white p-4 text-sm leading-relaxed text-slate-900 outline-none focus:border-ring focus:ring-[3px] focus:ring-ring/30 [&_li]:ml-5 [&_ol]:list-decimal [&_table]:my-3 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-slate-300 [&_td]:p-2 [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-100 [&_th]:p-2 [&_th]:text-left [&_th]:font-semibold [&_ul]:list-disc"
               />
             </div>
           </form>

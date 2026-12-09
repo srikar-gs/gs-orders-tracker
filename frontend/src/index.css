@@ -20,10 +20,10 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 0.25rem);
+  --radius-md: calc(var(--radius) - 0.125rem);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 0.25rem);
 }
 
 :root {
@@ -49,6 +49,9 @@
 }
 
 @layer base {
+  html {
+    font-size: clamp(16px, 0.9375vw, 24px);
+  }
   * {
     @apply border-border outline-ring/50;
   }
@@ -116,6 +119,10 @@
   100% {
     transform: translateX(350%);
   }
+}
+
+.gs-header-gradient {
+  @apply bg-gradient-to-r from-slate-950 via-[#123760] to-[#17648e];
 }
 
 .gs-skeleton {
