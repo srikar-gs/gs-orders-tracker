@@ -75,7 +75,17 @@ export default function TrashDialog({ open, onOpenChange, items, loading, page, 
         {notice && <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">{notice}</p>}
 
         {loading ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">Loading deleted orders…</p>
+          <div className="grid gap-2.5 py-4" role="status" aria-label="Loading deleted orders">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div key={idx} className="flex items-center justify-between gap-3 rounded-xl border p-3">
+                <div className="grid flex-1 gap-2">
+                  <div className="gs-skeleton h-4 w-44 rounded" />
+                  <div className="gs-skeleton h-3 w-64 rounded" />
+                </div>
+                <div className="gs-skeleton h-8 w-20 rounded-md" />
+              </div>
+            ))}
+          </div>
         ) : items.length === 0 ? (
           <div className="rounded-xl border border-dashed py-10 text-center">
             <Trash2 className="mx-auto mb-3 size-6 text-muted-foreground" />

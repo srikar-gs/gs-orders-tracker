@@ -119,7 +119,20 @@ export default function LoginPage({ onLogin }) {
         </CardHeader>
         <CardContent className="grid gap-4">
           {loading ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">Loading profiles…</p>
+            <div className="grid gap-3" role="status" aria-label="Loading profiles">
+              <div className="flex items-center justify-center gap-2 text-xs font-semibold text-primary">
+                <span className="size-2.5 animate-pulse rounded-full bg-primary" />
+                Loading team profiles…
+              </div>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {Array.from({ length: 6 }).map((_, index) => (
+                  <div key={index} className="flex flex-col items-center gap-2.5 rounded-xl border bg-card p-4">
+                    <div className="gs-skeleton size-12 rounded-full" />
+                    <div className="gs-skeleton h-3.5 w-16 rounded" />
+                  </div>
+                ))}
+              </div>
+            </div>
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {profiles.map((p) => (

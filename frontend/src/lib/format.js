@@ -15,7 +15,16 @@ export function formatMoney(n) {
 
 export function formatBoardSize({ board_width, board_height, board_unit }) {
   if (board_width == null || board_height == null || !board_unit) return "-"
-  return `${board_width} x ${board_height} ${board_unit}`
+  return `${board_width} × ${board_height} ${String(board_unit).toLowerCase()}`
+}
+
+export function formatPrintSize(order) {
+  if (!order) return ""
+  if (order.width_cm != null && order.height_cm != null) {
+    const unit = String(order.product_unit || "cm").toLowerCase()
+    return `${order.width_cm} × ${order.height_cm} ${unit}`
+  }
+  return (order.product_size || "").replace(/\b(CM|IN)\b/g, (match) => match.toLowerCase())
 }
 
 export function formatDay(iso) {
@@ -32,7 +41,7 @@ export function formatDay(iso) {
 // "none" | "done" | "overdue" | "today" | "upcoming"
 export function etaState(order, today) {
   if (!order.eta) return "none"
-  if (order.finished) return "done"
+  if (order.finished || order.status === "done") return "done"
   if (order.eta < today) return "overdue"
   if (order.eta === today) return "today"
   return "upcoming"

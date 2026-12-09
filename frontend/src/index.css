@@ -99,3 +99,31 @@
     right: 0;
   }
 }
+
+@keyframes gs-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes gs-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.gs-skeleton {
+  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
+  animation: gs-shimmer 1.5s infinite linear;
+}
+
+.gs-progress-bar {
+  animation: gs-progress-slide 1.2s infinite ease-in-out;
+}
