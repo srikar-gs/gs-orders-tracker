@@ -54,12 +54,12 @@ The live app is deployed as one Docker service on Render. It serves both the Rea
 ## What users can do
 
 1. Choose an existing profile or create, rename, and delete a profile.
-2. Create one order or queue up to 50 orders before saving them as a batch.
-3. Track customer, product, job code, dimensions, quantity, print colours, UV, order type, priority, order date, ETA, and notes.
-4. Upload JPEG, PNG, WebP, or GIF reference images (10 MB maximum per uploaded file).
-5. See pending, due-today, overdue, finished, or all orders; search, apply advanced filters, sort, paginate, and group visible orders by month.
-6. Mark an order done/reopen it, edit it, move it to Trash, restore it, or permanently delete it.
-7. Export the current status/search view to Excel.
+2. Create one order or queue up to 50 orders before saving them as a batch, capturing Date/ETA, Customer name/Product code, Brand/Product name, Print & Board dimensions (individual `cm`/`in` toggles), numeric quantity, print colours, UV, order type, priority, Prices/Address/Logos, and order notes.
+3. Upload JPEG, PNG, WebP, or GIF reference images (10 MB maximum per uploaded file) and browse multi-file galleries in `AttachmentViewer`.
+4. Track orders across `Pending`, `Working` (multi-select assignees + working notes), `Hold` (hold reason), `Done` (delivery date, delivered by, GS Code, delivery notes), and `All`, plus `Due today` / `Overdue` via the `...` overflow menu, with search, filters, sorting, pagination, month folding, and bulk status/delete actions.
+5. Edit orders using the shared `OrderForm` with an Adobe-style Save/Discard/Cancel prompt on close, move orders to Trash, restore them, or permanently delete them.
+6. Export filtered orders (including workflow & delivery fields) to Excel.
+7. Maintain a team customer `Directory` (`contacts`) and searchable, paginated `Useful Info` reference notes/tables.
 
 ## Data model
 
@@ -73,10 +73,13 @@ Profiles provide attribution (`created_by`) and an easy profile-picker UI. They 
 
 Core business fields:
 
-- `order_date`, `customer_name`, `product_name`, `order_code`, `product_size`
+- `order_date`, `customer_name`, `brand`, `product_name`, `order_code`, `product_size`, `product_unit` (`cm`/`in`), `width_cm`, `height_cm`
 - `uv` (boolean), `order_type` (`new` or `adjustment`), `adjustment_kind` (`reprint`, `modification`, or empty)
 - `priority` (`low`, `medium`, `high`), `color` (`1 Col`, `2 Col`, `4 Col`, or empty), `quantity`
-- `eta`, `details`, `finished`, `finished_at`
+- `eta`, `prices_address_logos`, `details`
+- `status` (`pending`, `working`, `hold`, `done`), `finished`, `finished_at`
+- `assigned_to` (JSON list in `Text`), `working_notes`, `hold_reason`
+- `delivery_date`, `delivered_by` (JSON list in `Text`), `delivery_notes`, `gs_code`
 - `created_by`, `created_at`, `updated_at`
 
 The legacy `price` column remains in the database model for compatibility but is no longer exposed in the API/UI and is always written as `0`.
@@ -87,7 +90,15 @@ Stores attachment metadata only: `order_id`, original filename, full-image objec
 
 ### `deleted_orders`
 
-A full copy of an order plus `original_order_id`, `deleted_by`, and `deleted_at`. Deleting an order moves it here; it is recoverable until permanently removed.
+A full copy of an order (including brand, workflow, and delivery fields) plus `original_order_id`, `deleted_by`, and `deleted_at`. Deleting an order moves it here; it is recoverable until permanently removed.
+
+### `contacts`
+
+Customer directory entries: `id`, `customer_name`, `phone`, `email`, `address`, `notes`, `created_by`, `created_at`, `updated_at`.
+
+### `useful_info`
+
+Rich-text and table reference entries: `id`, `title`, `content_html` (sanitized), `updated_by`, `created_at`, `updated_at`.
 
 ## Backend behaviour
 
@@ -129,11 +140,14 @@ Order endpoints (authenticated unless stated otherwise):
 - `GET /api/orders` — older non-paginated list (maximum 1,000).
 - `GET /api/orders/page` — current dashboard source; default page size is 10, maximum is 100.
 - `POST /api/orders`, `POST /api/orders/bulk` (maximum 50).
+- `POST /api/orders/bulk-status`, `POST /api/orders/bulk-delete` — bulk workflow transitions & Trash archiving.
 - `PATCH /api/orders/{order_id}`, `DELETE /api/orders/{order_id}`.
 - `POST /api/orders/{order_id}/attachments` — multipart image upload.
 - `GET /api/orders/export` — `.xlsx` download.
-- `GET /api/customers`, `/api/products`, `/api/sizes` — recent, de-duplicated form suggestions.
-- `GET /api/stats` — open/due-today/overdue counts.
+- `GET /api/customers`, `/api/brands`, `/api/products`, `/api/sizes` — recent, de-duplicated form suggestions.
+- `GET /api/stats` — per-status (`pending`, `working`, `hold`, `done`, `all`), `due_today`, and `overdue` counts.
+- `GET /api/contacts`, `POST /api/contacts`, `PATCH /api/contacts/{contact_id}`, `DELETE /api/contacts/{contact_id}`.
+- `GET /api/useful-info`, `POST /api/useful-info`, `PATCH /api/useful-info/{item_id}`, `DELETE /api/useful-info/{item_id}`.
 - `GET /api/trash`, `POST /api/trash/{trash_id}/restore`.
 - `DELETE /api/trash/{trash_id}`, `DELETE /api/trash`.
 - `GET /api/preflight` — checks both database and object-storage availability; returns 503 if either is unavailable.
@@ -141,9 +155,10 @@ Order endpoints (authenticated unless stated otherwise):
 ### Query rules
 
 - Time-sensitive statuses use `APP_TIMEZONE`, default `Asia/Kolkata`.
-- Pending orders are unfinished; due today and overdue additionally use ETA.
+- Active worklist statuses are `pending`, `working`, and `hold` (`finished = false`); `done` marks `finished = true` and records `delivery_date`; `due_today` and `overdue` filter open orders by ETA.
+- `gs_code` is excluded from search when filtering `pending`, `working`, `hold`, `due_today`, or `overdue`, and searchable in `done`/`all`.
 - Default order sequence is unfinished first, then most recent order date/ID. Finished orders sort by newest completion.
-- Dashboard filtering supports search, customer/product/size substring matching, order type, quantity range, dates, ETA range, and allowed sort fields.
+- Dashboard filtering supports search, customer/brand/product/size matching, order type, quantity range, dates, ETA range, and allowed sort fields.
 
 ### Storage behaviour
 
@@ -154,11 +169,11 @@ Order endpoints (authenticated unless stated otherwise):
 ### Application structure
 
 - `main.jsx` renders React with `StrictMode`.
-- `App.jsx` decides whether to show the profile picker or dashboard based on a token/user in local storage.
-- `lib/api.js` centralizes `fetch`, bearer headers, JSON errors, session clearing after a 401, attachments, and Excel downloads.
-- `OrderForm.jsx` handles defaults, field validation, multi-order queueing, adjustment notes, and uploads.
-- `OrdersTable.jsx` renders desktop table and mobile card layouts, with image galleries and month folding.
-- `TrashDialog.jsx`, `ConfirmDialog.jsx`, and `WalkthroughDialog.jsx` support recovery and onboarding.
+- `App.jsx` manages the active workspace (`Worklist`, `Directory`, `Useful Info`), token/profile state, 60 s visibility-aware polling, bulk selection, and status/trash dialogs.
+- `lib/api.js` centralizes `fetch`, bearer headers, JSON errors, session clearing after a 401, attachments, contacts, useful info, and Excel downloads.
+- `OrderForm.jsx` handles both creation (with multi-order queue) and editing inside `OrderDetailDialog.jsx`, including individual `cm`/`in` toggles, numeric quantity, bold entry inputs, zero placeholders, and dirty tracking.
+- `OrdersTable.jsx` renders desktop table and mobile card layouts with tab-specific status columns, single-thumbnail `+N` counters, month folding, shimmer skeletons, and progress feedback.
+- `StatusActionDialogs.jsx`, `AttachmentViewer.jsx`, `ContactsDirectory.jsx`, `UsefulInfo.jsx`, `TrashDialog.jsx`, `ConfirmDialog.jsx`, and `WalkthroughDialog.jsx` cover workflow transitions, multi-file viewing, directory management, reference notes/tables, recovery, and onboarding.
 
 ### Refresh and transfer warning
 

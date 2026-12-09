@@ -123,6 +123,7 @@ export const api = {
   },
   stats: () => request("/stats"),
   customers: () => request("/customers"),
+  brands: () => request("/brands"),
   products: () => request("/products"),
   sizes: () => request("/sizes"),
   trash: (page = 1) => request(`/trash/page?page=${page}`),
@@ -139,6 +140,17 @@ export const api = {
   preflight: () => request("/preflight"),
   updateOrder: (id, changes) => request(`/orders/${id}`, { method: "PATCH", body: changes }),
   deleteOrder: (id) => request(`/orders/${id}`, { method: "DELETE" }),
+  bulkStatus: (payload) => request("/orders/bulk-status", { method: "POST", body: payload }),
+  bulkDelete: (ids) => request("/orders/bulk-delete", { method: "POST", body: { ids } }),
+  contacts: (q = "") => request(`/contacts${q ? `?${new URLSearchParams({ q })}` : ""}`),
+  createContact: (contact) => request("/contacts", { method: "POST", body: contact }),
+  updateContact: (id, changes) => request(`/contacts/${id}`, { method: "PATCH", body: changes }),
+  deleteContact: (id) => request(`/contacts/${id}`, { method: "DELETE" }),
+  usefulInfoPage: ({ q = "", page = 1, pageSize = 10 } = {}) =>
+    request(`/useful-info?${new URLSearchParams({ q: q || "", page, page_size: pageSize })}`),
+  createUsefulInfo: (entry) => request("/useful-info", { method: "POST", body: entry }),
+  updateUsefulInfo: (id, changes) => request(`/useful-info/${id}`, { method: "PATCH", body: changes }),
+  deleteUsefulInfo: (id) => request(`/useful-info/${id}`, { method: "DELETE" }),
   async exportExcel(criteria) {
     const params = new URLSearchParams()
     Object.entries(criteria).forEach(([key, value]) => {

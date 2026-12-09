@@ -20,10 +20,10 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 0.25rem);
+  --radius-md: calc(var(--radius) - 0.125rem);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 0.25rem);
 }
 
 :root {
@@ -49,6 +49,9 @@
 }
 
 @layer base {
+  html {
+    font-size: clamp(16px, 0.9375vw, 24px);
+  }
   * {
     @apply border-border outline-ring/50;
   }
@@ -98,4 +101,36 @@
   #root::after {
     right: 0;
   }
+}
+
+@keyframes gs-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes gs-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.gs-header-gradient {
+  @apply bg-gradient-to-r from-slate-950 via-[#123760] to-[#17648e];
+}
+
+.gs-skeleton {
+  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
+  animation: gs-shimmer 1.5s infinite linear;
+}
+
+.gs-progress-bar {
+  animation: gs-progress-slide 1.2s infinite ease-in-out;
 }
